@@ -25,8 +25,8 @@ Going is built on top of Go's standard library and provides an opinionated, conv
 | [Request](going_docs/request.md) | Request handling and reflection-based parameter injection |
 | [Response](going_docs/response.md) | Response builder, JSON, redirects, flash data, error responses |
 | [Routing](going_docs/routing.md) | Router, route groups, DI, controller lifecycle |
-| [Schema Builder](going_docs/schema.md) | Blueprint-based table definitions |
-| [Security](going_docs/security.md) | JWT tokens, bcrypt password hashing, cookies |
+| [Schema Builder](going_docs/schema.md) | Prototype: writes `CREATE TABLE` statements from a `Blueprint` |
+| [Security](going_docs/security.md) | Login tokens, password hashing, cookies, CSRF, rate limiting, headers |
 | [WebSocket](going_docs/socket.md) | Hub-based WebSocket architecture with rooms |
 | [Validation](going_docs/validation.md) | Input validation with custom error messages |
 | [Views](going_docs/view.md) | Server-side templates and Inertia.js |

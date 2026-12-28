@@ -226,10 +226,7 @@ var SubView = template.TemplateView{BaseView: "", CustomViewFunctions: viewProvi
 var AdminView = template.TemplateView{BaseView: "admin", CustomViewFunctions: viewProvider.GetCustomViewFunction}.View
 ```
 
-## Build in view functions
-
-### component 
-Is another build in function, that was described earlier
+## Built-in view functions
 
 ### render
 
@@ -242,7 +239,7 @@ Renders a named template with data. Primarily used in the base view to render th
 
 ### component
 
-Renders a reusable template component with key-value parameters:
+Renders a reusable template component with key-value parameters (see [Components](#components)):
 
 ```go
 {{component "shared.input" "Title" "Email" "Name" "email"}}
@@ -309,7 +306,7 @@ Add custom view functions in `myapp/internal/app/providers/view`:
 ```go
 var CustomViewFunctions = map[string]any{
     "uppercase": func(s string) string {
-        return strings.ToUpper(s),
+        return strings.ToUpper(s)
     },
 }
 ```

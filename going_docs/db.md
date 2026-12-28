@@ -720,9 +720,9 @@ func Samplerouter() *customrouter.MyRouter {
     sampleRouter := customrouter.NewMyRouter()
     var sampleController = SampleController{}
 
-    sampleRouter.GET("/sample/index", sampleController.ShowUser).Name("sample.index")
-    sampleRouter.POST("/sample/store", sampleController.Store).Name("sample.store")
-    sampleRouter.GET("/sample/show/{id}", sampleController.ShowUser).Name("sample.ShowInput")
+    sampleRouter.Get("/sample/index", sampleController.ShowUser).Name("sample.index")
+    sampleRouter.Post("/sample/store", sampleController.Store).Name("sample.store")
+    sampleRouter.Get("/sample/show/{id}", sampleController.ShowUser).Name("sample.ShowInput")
     return sampleRouter
 }
 ```
@@ -751,8 +751,8 @@ func Samplerouter() *customrouter.MyRouter {
     sampleRouter := customrouter.NewMyRouter()
     var sampleController = SampleController{}
 
-    sampleRouter.GET("/sample/index", sampleController.ShowUser).Name("sample.index")
-    sampleRouter.GET("/sample/group/{groupId}/show/{id}", sampleController.ShowUser).Name("sample.ShowInput")
+    sampleRouter.Get("/sample/index", sampleController.ShowUser).Name("sample.index")
+    sampleRouter.Get("/sample/group/{groupId}/show/{id}", sampleController.ShowUser).Name("sample.ShowInput")
     return sampleRouter
 }
 ```

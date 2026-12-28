@@ -4,7 +4,7 @@
 - [Basic validation](#basic-validation)
 - [Validation in controller](#validation-in-controller)
 - [Error messages](#error-messages)
-- [Custom validation rules](#custom-validation-rules)
+- [Registering custom validation rules](#registering-custom-validation-rules)
 - [Custom per-struct validation](#custom-per-struct-validation)
 
 
@@ -40,20 +40,21 @@ See the [validator documentation](https://github.com/go-playground/validator) fo
 When using `RequestBodybase[T]`, call `Validate()` to validate the input:
 
 ```go
-func (c *TestController) Store(r request.RequestBodybase[*InputStore]) {
+func (c *TestController) Store(r request.RequestBodybase[*InputStore]) Result {
     if result := r.Validate(); result.HasError {
         // Validation failed
-        Response.WithErrors(result.GetErrors()).Back()
-        return
+        return Response.WithErrors(result.GetErrors()).Back()
     }
     // Validation passed, use r.Body
-    Response.PrintJson(r.Body)
+    return Response.PrintJson(r.Body)
 }
 ```
 
+`Response` functions only build the reply, so remember `return`: without it the user gets an empty page. See [Response](response.md).
+
 `Validate()` returns a `*Result[T]` with:
 - `HasError` - Whether validation failed
-- `Errors` - Map of field names to error messages
+- `Errors` - Map of field names to lists of error messages
 
 
 ## Error messages
@@ -76,16 +77,14 @@ Set default messages for each validation tag:
 
 ### Field-specific messages
 
-Override messages for specific struct fields:
+Override messages for specific struct fields. The key is the name of the Go field (not the JSON name) and the tag:
 
 ```json
 {
     "field_messages": {
         "InputStore": {
-            "email": {
-                "required": "Email address is required for registration",
-                "email": "Please enter a valid email address"
-            }
+            "Email.required": "Email address is required for registration",
+            "Email.email": "Please enter a valid email address"
         }
     }
 }

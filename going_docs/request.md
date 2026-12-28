@@ -2,7 +2,7 @@
 
 - [Introduction](#introduction)
 - [Basic request handling](#basic-request-handling)
-- [Requestbase](#requestbase)
+- [Request](#request)
 - [Authenticated user](#authenticated-user)
 - [Request body](#request-body)
 - [Validation](#validation)
@@ -37,9 +37,10 @@ Available methods:
 
 - `r.R.FormValue("key")` - Get form/query values
 - `r.R.Context()` - Get the request context
-- `r.PrintJson(v)` - Write JSON response
-- `r.Auth()` - Get the auth struct (requires JWT middleware)
-- `r.Validate()` - Validate the request
+- `r.Param("key")` - Get a route parameter, or else a query value
+- `r.PrintJson(v)` - Write JSON straight to the response writer. Most actions `return Response.PrintJson(v)` instead, see [Response](response.md)
+- `r.Auth()` - Get the auth struct (the user is only known with the JWT middleware)
+- `r.Validate(v)` - Validate a struct. A `RequestBody[T]` validates its own body with `r.Validate()`
 - `r.GetInputs()` - Get all form inputs as a map
 
 
@@ -47,10 +48,11 @@ Available methods:
 Get the authenticated user from the request (only if the `JWTMiddleware` is added to the route):
 
 ```go
-func (c *VideoCallController) Show(request Request) {
+func (c *VideoCallController) Show(request Request) Result {
     user := new(db.User).DB(request.R.Context()).
-        Where("id", request.Auth().GetUserId()).
+        Where("id", request.Auth().UserIdAsString()).
         First()
+    return Response.PrintJson(user)
 }
 ```
 
@@ -67,23 +69,23 @@ Define a struct for the request body:
 type Message struct {
     ActiveRecord[*Message] `json:"-" swaggerignore:"true" validate:"-"`
     Type                   int64  `json:"type" form:"type" validate:"required"`
-    Chat_id                int64  `json:"chat_id" json:"chat_id" validate:"required"`
-    Sender_id              int64  `json:"sender_id" json:"sender_id" validate:"required"`
-    Messages               string `json:"messages" json:"messages" validate:"required"`
+    Chat_id                int64  `json:"chat_id" form:"chat_id" validate:"required"`
+    Sender_id              int64  `json:"sender_id" form:"sender_id" validate:"required"`
+    Messages               string `json:"messages" form:"messages" validate:"required"`
 }
 ```
 
-The struct does not need to be an `ActiveRecord` - any struct with property tags works.
+The model's `DB` method is left out here, see [Database](db.md). The struct does not need to be an `ActiveRecord` - any struct with property tags works.
 
 Use `RequestBody[T]` in your controller to automatically parse the body:
 
 ```go
-func (c *MessageController) Create(request RequestBody[db.Message]) {
+func (c *MessageController) Create(request RequestBody[db.Message]) Result {
     result, err := request.Body.DB(request.R.Context()).Save()
     if err != nil {
-       return Fail.StatusBadRequest(err.Error())
+        return Fail.StatusBadRequest("Could not save the message")
     }
-    Response.PrintJson(result)
+    return Response.PrintJson(result)
 }
 ```
 
@@ -95,11 +97,12 @@ func (c *MessageController) Create(request RequestBody[db.Message]) {
 Validate the request body using the built-in validation:
 
 ```go
-func (c *MessageController) Create(request RequestBody[db.Message]) {
+func (c *MessageController) Create(request RequestBody[db.Message]) Result {
     if result := request.Validate(); result.HasError {
-        return Response.PrintJson(result.GetErrors())
+        return Response.PrintJson(result.GetErrors(), http.StatusUnprocessableEntity)
     }
     // proceed with valid data...
+    return Response.PrintJson(request.Body)
 }
 ```
 
@@ -118,20 +121,22 @@ Going uses reflection to automatically resolve function parameters in controller
 | `*http.Request` | Injected directly from the request |
 | `request.Requestbase` | Wraps `w` and `r` |
 | `request.RequestBodybase[T]` | Parses request body into `T` |
-| `int` | Parsed from URL path parameters |
-| `string` | Taken from URL path parameters |
+| `int`, `int64`, `uint` and the other integer types | The next URL path parameter, parsed; 400 Bad Request if it isn't a number |
+| `string` | The next URL path parameter |
 
 ### Example
 
 ```go
 // Route definition
-webrouter.GET("/users/{id}", userController.Show)
+webrouter.Get("/users/{id}", userController.Show)
 
 // Controller method - parameters are injected automatically
-func (c *UserController) Show(r Request, id int) {
+func (c *UserController) Show(r Request, id int) Result {
     user := new(db.User).DB(r.R.Context()).Where("id", id).First()
     return Response.PrintJson(user)
 }
 ```
 
 The `id` parameter is automatically extracted from the URL path `/users/123` and passed as an `int` to the controller method.
+
+Path parameters are passed **in the order they have in the URL**. The names don't matter, so `/groups/{groupId}/users/{id}` needs `(groupId int, id int)` in that order.

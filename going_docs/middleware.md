@@ -34,7 +34,7 @@ You can create a middleware group with `Chain()`:
 group := middleware.Chain(
     middlewareOne,
     middlewareTwo,
-    middleware.CorsMiddleware,
+    middleware.CsrfMiddleware,
 )
 ```
 
@@ -71,29 +71,39 @@ Going provides several built-in middleware in the `super/middleware` package:
 Reads the session cookie, verifies the JWT, and injects the user ID into the request context:
 
 ```go
-webrouter.GET("/protected", controller.Protected).AddMiddleware(middleware.JWTMiddleware)
+webrouter.Get("/protected", controller.Protected).AddMiddleware(middleware.JWTMiddleware)
 ```
 
 ### CsrfMiddleware
 For GET requests, generates a CSRF token and sets it as a cookie + context. For POST/PUT/DELETE, validates the token from the cookie against the form body or JSON payload:
 
 ```go
-webrouter.POST("/submit", controller.Submit).AddMiddleware(middleware.CsrfMiddleware)
+webrouter.Post("/submit", controller.Submit).AddMiddleware(middleware.CsrfMiddleware)
 ```
 
-### CorsMiddleware
-Sets CORS headers if the `Origin` header matches an allowed origin. Handles OPTIONS preflight requests:
+### Cors
+Sets CORS headers if the `Origin` header matches an allowed origin. Handles OPTIONS preflight requests. `Cors` takes the next handler and the origins, so wrap it in a middleware of your own:
 
 ```go
-webrouter.GET("/api/data", controller.Data).AddMiddleware(middleware.Cors("http://localhost:3000"))
+func AllowFrontend(next request.Handler) request.Handler {
+    return stdlibmiddleware.Cors(next, []string{"http://localhost:3000"})
+}
+```
+
+```go
+webrouter.Get("/api/data", controller.Data).AddMiddleware(middleware.AllowFrontend)
+```
+
+### RateLimit
+Allows a number of requests per time window; more get 429 Too Many Requests. See [Security](security.md#rate-limiting):
+
+```go
+webrouter.Post("/login", loginController.Login).
+    AddMiddleware(middleware.RateLimit(10, 10*time.Minute, middleware.ByIPAndFormValue("email")))
 ```
 
 ### PanicRecovery
-Catches panics and renders a rich error page in debug mode, or a plain "Internal Server Error" in production:
-
-```go
-webrouter.GET("/", controller.Index).AddMiddleware(middleware.PanicRecovery)
-```
+Catches panics and renders a rich error page in debug mode, or a plain "Internal Server Error" in production. It wraps an `http.Handler`, not a single route, and `app.Start()` adds it to the whole app, so you don't have to do anything. `SecurityHeaders` is added the same way, see [Security](security.md#security-headers).
 
 
 ## Middleware on route
@@ -104,11 +114,11 @@ Attach middleware to a single path using `.AddMiddleware()`. You can chain multi
 func SampleRouter() *customrouter.MyRouter {
     SampleRouter := customrouter.NewMyRouter()
 
-    SampleRouter.GET("/nicklas", func(w http.ResponseWriter, r *http.Request) {
+    SampleRouter.Get("/nicklas", func(w http.ResponseWriter, r *http.Request) {
         fmt.Fprint(w, "passed")
-    }).AddMiddleware(middleware.CorsMiddleware)
+    }).AddMiddleware(middleware.AllowFrontend)
 
-    SampleRouter.GET("/data/{id}/{name}", sampleController.GetData).
+    SampleRouter.Get("/data/{id}/{name}", sampleController.GetData).
         AddMiddleware(middleware.LoggingMiddleware).
         AddMiddleware(middleware.JWTMiddleware)
 
@@ -131,18 +141,17 @@ import (
 func WebMiddlewareGroup() stdlibmiddleware.MiddlewareGroup {
     return stdlibmiddleware.Chain(
         LoggingMiddleware,
-        stdlibmiddleware.PanicRecovery,
+        stdlibmiddleware.CsrfMiddleware,
     )
 }
 ```
 
-Groups can be applied to route maps:
+Give part of a router a prefix and its own middleware with `Group()` and `Middleware()`:
 
 ```go
-SampleRouter.GroupsWithMiddleware("/api", middleware.JWTMiddleware,
-    SampleRouter.GET("/one", sampleController.One).AddMiddleware(middleware.LoggingMiddleware),
-    SampleRouter.GET("/two", sampleController.Two),
-)
+api := SampleRouter.Group("/api").Middleware(middleware.JWTMiddleware)
+api.Get("/one", sampleController.One).AddMiddleware(middleware.LoggingMiddleware)
+api.Get("/two", sampleController.Two)
 ```
 
 
@@ -164,8 +173,7 @@ func (route *RouteServiceProvider) Map(r *http.ServeMux) {
 // Define the "web" route
 func mapwebRoute() *customrouter.MyRouter {
     return webrouter.Webrouter().
-        AddmiddlewareGroup(middleware.WebMiddlewareGroup()).
-        Addmiddleware(middleware.CsrfMiddleware)
+        AddmiddlewareGroup(middleware.WebMiddlewareGroup())
 }
 
 // Define the sample route

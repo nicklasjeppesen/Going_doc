@@ -23,7 +23,7 @@ The Going web router wraps Go's `http.ServeMux` with Laravel-style features: rou
 In your routes folder (e.g. `routes/web.go`):
 
 ```go
-webrouter.GET("/hello", func(w http.ResponseWriter, r *http.Request) {
+webrouter.Get("/hello", func(w http.ResponseWriter, r *http.Request) {
     fmt.Fprint(w, "Hello world")
 })
 ```
@@ -34,12 +34,12 @@ webrouter.GET("/hello", func(w http.ResponseWriter, r *http.Request) {
 The router supports all standard HTTP methods:
 
 ```go
-webrouter.GET(path, handler, methodName...)
-webrouter.POST(path, handler, methodName...)
-webrouter.PUT(path, handler, methodName...)
-webrouter.DELETE(path, handler, methodName...)
-webrouter.PATCH(path, handler, methodName...)
-webrouter.OPTIONS(path, handler, methodName...)
+webrouter.Get(path, handler, methodName...)
+webrouter.Post(path, handler, methodName...)
+webrouter.Put(path, handler, methodName...)
+webrouter.Delete(path, handler, methodName...)
+webrouter.Patch(path, handler, methodName...)
+webrouter.Options(path, handler, methodName...)
 ```
 
 
@@ -52,7 +52,7 @@ func Webrouter() *customrouter.MyRouter {
     webrouter := customrouter.NewMyRouter()
     var homeController = HomeController{}
 
-    webrouter.GET("/", homeController.Home).Name("home.front")
+    webrouter.Get("/", homeController.Home).Name("home.front")
     return webrouter
 }
 ```
@@ -60,7 +60,7 @@ func Webrouter() *customrouter.MyRouter {
 When a `methodName` is provided as the last argument, the router uses reflection-based controller dispatch with DI and lifecycle hooks:
 
 ```go
-webrouter.GET("/", homeController, "Home").Name("home.front")
+webrouter.Get("/", homeController, "Home").Name("home.front")
 ```
 
 
@@ -77,8 +77,8 @@ type HomeController struct {
     ControllerBase
 }
 
-func (c *HomeController) Home(r request.Requestbase) {
-    Response.Print("Hello from Home")
+func (c *HomeController) Home(r request.Requestbase) Result {
+    return Response.Print("Hello from Home")
 }
 ```
 
@@ -90,7 +90,7 @@ The framework automatically resolves controller dependencies via the DI containe
 You can add a name to a route for URL generation later:
 
 ```go
-webrouter.GET("/", homeController.Home).Name("home.front")
+webrouter.Get("/", homeController.Home).Name("home.front")
 ```
 
 Using named routes in the ORM:
@@ -104,25 +104,25 @@ See the [Database](db.md) section for more details on using named routes with th
 
 ## Route parameters
 
-Add path parameters with curly braces. The parameter name must match the controller method argument name:
+Add path parameters with curly braces:
 
 ```go
-webrouter.GET("/call/room/{roomId}", videoCallController.Show)
+webrouter.Get("/call/room/{roomId}", videoCallController.Show)
 ```
 
 The controller receives the parameter via reflection:
 
 ```go
-func (c *VideoCallController) Show(request Request, roomId string) {
+func (c *VideoCallController) Show(request Request, roomId string) Result {
     user := new(db.User).DB(request.R.Context()).
-        Where("id", request.Auth().GetUserId()).
+        Where("id", request.Auth().UserIdAsString()).
         First()
 
-    // use roomId...
+    return Response.PrintJson(map[string]any{"room": roomId, "user": user.ToJson()})
 }
 ```
 
-**Important**: The parameter name in the URL must exactly match the variable name in the controller method signature. The router extracts parameters by name from the URL path.
+**Important**: Path parameters are passed in the order they have in the URL, not by name. For `/rooms/{roomId}/users/{userId}` the method must take the room first and then the user.
 
 
 ## Middleware on routes
@@ -130,15 +130,15 @@ func (c *VideoCallController) Show(request Request, roomId string) {
 Add middleware to a single route using `.AddMiddleware()`:
 
 ```go
-webrouter.GET("/protected", loginController.Protected).AddMiddleware(middleware.JWTMiddleware)
+webrouter.Get("/protected", loginController.Protected).AddMiddleware(middleware.JWTMiddleware)
 ```
 
 Chain multiple middlewares:
 
 ```go
-webrouter.GET("/admin", adminController.Index).
+webrouter.Get("/admin", adminController.Index).
     AddMiddleware(middleware.JWTMiddleware).
-    AddMiddleware(middleware.CorsMiddleware)
+    AddMiddleware(middleware.RateLimit(60, time.Minute, middleware.ByUser))
 ```
 
 
@@ -176,8 +176,8 @@ func SampleRouter() *customrouter.MyRouter {
 
     api := r.Group("/api")
     api.Middleware(middleware.JWTMiddleware)
-    api.GET("/users", userController.Index)
-    api.GET("/users/{id}", userController.Show)
+    api.Get("/users", userController.Index)
+    api.Get("/users/{id}", userController.Show)
 
     return r
 }
@@ -221,6 +221,7 @@ When a controller has a `Loader()` method, the framework resolves its parameters
 ```go
 type UserController struct {
     ControllerBase
+    userService *services.UserService
 }
 
 func (c *UserController) Loader(userService *services.UserService, mailService *services.MailService) *UserController {
@@ -249,27 +250,37 @@ type AdminController struct {
     ControllerBase
 }
 
-func (c *AdminController) init() {
-    c.AddBeforeAction(customrouter.BeforeAction{
-        Handler: func(r request.Requestbase) bool {
-            // Return true to continue, false to abort
-            userId := r.Auth().GetUserId()
-            return userId > 0
-        },
-    })
+func (c *AdminController) Loader() *AdminController {
+    c.AddBeforeAction(c.requireLogin)
+    return c
 }
+
+// requireLogin returns true to continue and false to stop. When it stops, it
+// must write the reply itself.
+func (c *AdminController) requireLogin(r request.Requestbase) bool {
+    if _, err := r.Auth().ID(); err != nil {
+        http.Error(r.W, "Log in first", http.StatusUnauthorized)
+        return false
+    }
+    return true
+}
+```
+
+Add the hooks in `Loader()`, and register the route with a pointer to the controller and the method name; a route to `adminController.Index` runs no hooks:
+
+```go
+webrouter.Get("/admin", new(AdminController), "Index")
 ```
 
 ### After actions
 
 ```go
-func (c *AdminController) init() {
-    c.AddAfterAction(customrouter.AfterAction{
-        Handler: func(r request.Requestbase) {
-            // Runs after the action method
-            log.Println("Request completed")
-        },
+func (c *AdminController) Loader() *AdminController {
+    c.AddAfterAction(func(r request.Requestbase) {
+        // Runs after the action method
+        log.Println("Request completed")
     })
+    return c
 }
 ```
 
@@ -278,17 +289,11 @@ func (c *AdminController) init() {
 Restrict hooks to specific action methods:
 
 ```go
-c.AddBeforeAction(customrouter.BeforeAction{
-    Handler: func(r request.Requestbase) bool {
-        return r.Auth().GetUserId() > 0
-    },
-    Only: []string{"Index", "Show"}, // Only run for these actions
-})
+// Only run for these actions
+c.AddBeforeAction(c.requireLogin).Only("Index", "Show")
 
-c.AddAfterAction(customrouter.AfterAction{
-    Handler: func(r request.Requestbase) {
-        log.Println("Action completed")
-    },
-    Except: []string{"Login"}, // Run for all actions except Login
-})
+// Run for all actions except Login
+c.AddAfterAction(func(r request.Requestbase) {
+    log.Println("Action completed")
+}).Except("Login")
 ```
