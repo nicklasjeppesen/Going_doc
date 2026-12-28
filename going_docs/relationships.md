@@ -192,8 +192,9 @@ relation.Detach(userId)
 relation.Detach(3, 7)
 relation.Detach()
 
-// Update an existing pivot record
-relation.UpdateExistingPivot(userId, map[string]any{"active": false})
+// Update existing pivot records: the related id, and the columns to change.
+// An id that isn't attached gives sql.ErrNoRows
+relation.UpdateExistingPivot(map[any]map[string]any{userId: {"active": false}})
 
 // Filter by pivot columns
 relation.WherePivot("active", true)
@@ -413,6 +414,8 @@ func (c *Company) ActiveUsers() HasMany[*User] {
 Modifiers are applied when the relationship is loaded via eager loading (`With()`).
 
 Modifiers are also respected when the relationship is counted (`WithCount()`).
+
+Related rows that are [soft deleted](db.md#soft-delete) are left out, both when they are loaded and when they are counted.
 
 
 ## Counting related records

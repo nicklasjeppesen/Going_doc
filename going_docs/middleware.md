@@ -103,7 +103,7 @@ webrouter.Post("/login", loginController.Login).
 ```
 
 ### PanicRecovery
-Catches panics and renders a rich error page in debug mode, or a plain "Internal Server Error" in production. It wraps an `http.Handler`, not a single route, and `app.Start()` adds it to the whole app, so you don't have to do anything. `SecurityHeaders` is added the same way, see [Security](security.md#security-headers).
+Catches panics and renders a rich error page in debug mode, or a plain "Internal Server Error" in production. It wraps an `http.Handler`, not a single route, and `app.Start()` adds it to the whole app, so you don't have to do anything. The panic is [logged](logging.md#panics) with its stack trace. `SecurityHeaders` is added the same way, see [Security](security.md#security-headers).
 
 
 ## Middleware on route

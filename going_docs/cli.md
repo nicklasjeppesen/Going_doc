@@ -119,6 +119,8 @@ Generate a new background job file:
 art make:job CleanupJob
 ```
 
+It runs at an interval. See [Jobs](jobs.md#at-fixed-times) to run it at a fixed time, such as every night.
+
 
 ### make:cert
 

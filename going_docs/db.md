@@ -9,6 +9,7 @@
 - [Create](#create)
 - [Update](#update)
 - [Delete](#delete)
+- [Soft delete](#soft-delete)
 - [Callbacks](#callbacks)
 - [Where conditions](#where-conditions)
 - [Eager loading](#eager-loading)
@@ -114,7 +115,7 @@ type Customer struct {
     Priority  Priority   `json:"priority"`
     Address   Address    `json:"address"`
     Tags      []string   `json:"tags"`
-    DeletedAt *time.Time `json:"deleted_at"`
+    ClosedAt  *time.Time `json:"closed_at"`
 }
 
 func (customer *Customer) columns() Columns {
@@ -125,7 +126,7 @@ func (customer *Customer) columns() Columns {
         "priority":   Enum(&customer.Priority, PriorityLow, PriorityNormal, PriorityHigh),
         "address":    JSON(&customer.Address),
         "tags":       JSON(&customer.Tags),
-        "deleted_at": Nullable(&customer.DeletedAt),
+        "closed_at":  Nullable(&customer.ClosedAt),
     }
 }
 ```
@@ -149,19 +150,20 @@ urgent := Customer{}.DB(ctx).Where("priority", ">", PriorityLow).Get()
 |---|---|---|
 | `JSON(&field)` | A struct, slice, map or anything else `encoding/json` handles | `TEXT`, or `JSON`/`JSONB` on PostgreSQL. A nil slice, map or pointer is `NULL` |
 | `Nullable(&field)` | A pointer to a `string`, `int`, `int64`, `float64`, `bool`, `time.Time`, or a type based on one of the first five | The same column type, with `NULL` for nil |
+| `SoftDelete(&field)` | `*time.Time` | A `TIMESTAMP` that allows `NULL`. `Delete` sets it instead of removing the row, see [Soft delete](#soft-delete) |
 | `Encrypted(&field)`, `BlindIndex(&field)` | A `string`, or a type based on it | `TEXT`. See [Encryption](#encryption) |
 | `Enum(&field, allowed...)` | A `string`, `int`, `int64`, or a type based on one of them | Text or whole number |
 
 ### Enum
 
 - **Only the listed values can be written.** Another value makes `Save` and `Update` return an error, and nothing is written. That includes a field that was never set (`""` or `0`), unless you list it.
-- **Any value can be read**, so rows with a value you have since removed from the list still load. Such a value must be changed before the row can be updated.
+- **Any value can be read**, so rows with a value you have since removed from the list still load. `Update` leaves such a value alone until you change the field.
 - **Prefer text** unless the order matters. With `iota`, only add new values at the end: inserting one changes what the stored numbers mean.
 - `NULL` is read as `""` or `0`.
 
 ### NULL without Nullable
 
-A field that isn't a pointer reads `NULL` as its zero value (`""`, `0`, `false`). `Update` writes it back as `NULL` until you change the field. Use `Nullable` when the code has to tell `NULL` from the zero value, or set a column to `NULL`.
+A field that isn't a pointer reads `NULL` as its zero value (`""`, `0`, `false`). The column stays `NULL` through an `Update` until you change the field. Use `Nullable` when the code has to tell `NULL` from the zero value, or set a column to `NULL`.
 
 ### Times
 
@@ -288,10 +290,10 @@ To replace a key, put the new one first and keep the old one after it, separated
 DB_ENCRYPTION_KEYS=<new key>,<old key>
 ```
 
-The first key encrypts, and all of them can decrypt and search. Then save every row again, so it is encrypted with the new key, and remove the old key when all of them are done:
+The first key encrypts, and all of them can decrypt and search. Then update every row, and remove the old key when all of them are done. `Update` encrypts a value made with an old key again, also when nothing was changed:
 
 ```go
-query := Patient{}.DB(ctx)
+query := Patient{}.DB(ctx) // add .WithDeleted() when the model has soft delete
 patients := query.Get()
 if err := query.Err(); err != nil {
     return err // keep the old key
@@ -356,8 +358,8 @@ users := User{}.DB(context.Background()).WhereIn("id", []any{1, 2, 3}).Get()
 
 ### WhereNull and WhereNotNull
 ```go
-active := Customer{}.DB(ctx).WhereNull("deleted_at").Get()
-deleted := Customer{}.DB(ctx).WhereNotNull("deleted_at").Get()
+open := Customer{}.DB(ctx).WhereNull("closed_at").Get()
+closed := Customer{}.DB(ctx).WhereNotNull("closed_at").Get()
 ```
 
 ### Ordering
@@ -413,7 +415,7 @@ if err := query.Err(); err != nil {
 }
 ```
 
-`Err()` also covers failing `With` and `WithCount` queries, and values a [cast](#column-types-and-casts) couldn't read.
+`Err()` also covers failing `With` and `WithCount` queries, a `With` that names a relation the model doesn't have, a [column name](#column-names-and-operators) that isn't one, and values a [cast](#column-types-and-casts) couldn't read.
 
 
 ## Create
@@ -429,7 +431,7 @@ savedUser, err := user.Save() // returns (*User, error) with auto-generated id, 
 
 ## Update
 
-Fetch the record, change the values, and call `Update()`. The ORM writes all the model's columns to the row with its primary key, no matter which conditions it was fetched with:
+Fetch the record, change the values, and call `Update()`. The ORM writes the columns you changed, and `updated_at`, to the row with its primary key, no matter which conditions it was fetched with:
 
 ```go
 user := User{}.DB(context.Background()).Where("id", 1).First()
@@ -438,6 +440,18 @@ if err := user.Update(); err != nil {
     // Handle error
 }
 ```
+
+- **Only changed columns are written**, so two people can change different columns of the same row without undoing each other's change. When both change the same column, the last one wins. To prevent that on PostgreSQL, fetch the row with `LockForUpdate()` in a [transaction](#transactions).
+- **A model that wasn't fetched writes every column.** With only the id and one field set, the others are emptied. Fetch the row first.
+- **A row that doesn't exist** gives an error, so an update of a row someone has deleted isn't lost in silence:
+
+  ```go
+  if err := user.Update(); errors.Is(err, sql.ErrNoRows) {
+      // the row is gone
+  }
+  ```
+
+- **Before v0.1.23** `Update()` wrote every column and returned no error for a missing row.
 
 
 ## Delete
@@ -454,6 +468,74 @@ On a query that isn't a fetched model, `Delete()` deletes **every** row the cond
 ```go
 User{}.DB(ctx).Where("age", "<", 18).Delete()
 ```
+
+`Limit`, `OffSet` and `OrderBy` count here too (from v0.1.23; before, they were ignored). This deletes the 100 oldest:
+
+```go
+LogLine{}.DB(ctx).OrderBy("id").Limit(100).Delete()
+```
+
+
+## Soft delete
+
+With soft delete, `Delete()` keeps the row and writes when it was deleted, and the model's queries leave it out. Use it when a row must be possible to get back (from v0.1.23).
+
+Map a `*time.Time` with `SoftDelete`. That is all a model needs:
+
+```go
+type Todo struct {
+    ActiveRecord[*Todo] `json:"-" swaggerignore:"true"`
+    Title     string     `json:"title"`
+    DeletedAt *time.Time `json:"-"`
+}
+
+func (todo *Todo) columns() Columns {
+    return Columns{
+        "title":      &todo.Title,
+        "deleted_at": SoftDelete(&todo.DeletedAt),
+    }
+}
+```
+
+The column must allow `NULL`, which means not deleted:
+
+```sql
+ALTER TABLE todos ADD COLUMN deleted_at TIMESTAMP NULL;
+```
+
+```go
+todo.Delete()      // marks the row as deleted
+todo.Restore()     // not deleted after all
+todo.ForceDelete() // removes the row from the database
+
+Todo{}.DB(ctx).Get()               // without the deleted ones
+Todo{}.DB(ctx).WithDeleted().Get() // with them
+Todo{}.DB(ctx).OnlyDeleted().Get() // nothing but them
+```
+
+On a query, the three write functions work on every row it matches:
+
+```go
+Todo{}.DB(ctx).Where("project_id", id).Delete()
+Todo{}.DB(ctx).Where("project_id", id).Restore()
+
+// Empty the trash after 30 days, for example in a nightly job
+Todo{}.DB(ctx).OnlyDeleted().Where("deleted_at", "<", time.Now().AddDate(0, 0, -30)).ForceDelete()
+```
+
+- **Everything that reads through the model** leaves deleted rows out: `Get`, `First`, `Count`, `Exists`, `CountBy`, pagination, and relations to the model with `With` and `WithCount`.
+- **A relation can show them**: return `todo.BelongsTo(User{}.DB(todo.GetCtx()).WithDeleted())` from the relation's method, for example to show who wrote something after their account was deleted.
+- **What belongs to a deleted row isn't deleted.** The comments of a deleted todo are still there. `ON DELETE CASCADE` only happens with `ForceDelete`.
+- **`BeforeDelete` runs** on a fetched model, both for `Delete` and `ForceDelete`. `Restore` runs no [callbacks](#callbacks).
+- **`UNIQUE` counts deleted rows.** For a value that may be used again, use a partial index instead:
+
+  ```sql
+  CREATE UNIQUE INDEX users_email ON users (email) WHERE deleted_at IS NULL;
+  ```
+
+- **Raw SQL** sees every row. Write `deleted_at IS NULL` yourself.
+- **`auth.Attempt()`** doesn't know your model, so a soft deleted user can still log in with it. Check that yourself.
+- **Changing `Nullable` to `SoftDelete`** on an existing column also hides the rows that already have a time in it.
 
 
 ## Callbacks
@@ -483,7 +565,7 @@ func (article *Article) BeforeCreate(ctx context.Context) error {
 |---|---|
 | `Save()` | `BeforeSave`, `BeforeCreate` |
 | `Update()` | `BeforeSave`, `BeforeUpdate` |
-| `Delete()` on a fetched model | `BeforeDelete` |
+| `Delete()` and `ForceDelete()` on a fetched model | `BeforeDelete` |
 
 `Save`, `Update` and `Delete` return the callback's error, and `errors.Is` finds it:
 
@@ -535,8 +617,12 @@ The ORM supports several query conditions:
 .WhereNull("column")
 .WhereNotNull("column")
 
-// Or condition
+// An alternative to the condition right before it
 .Or("column", value)
+
+// Conditions in parentheses
+.WhereGroup(func(query *User) { … })
+.OrGroup(func(query *User) { … })
 
 // Polymorphic where
 .WhereMorph("entryable", "User")
@@ -545,6 +631,58 @@ The ORM supports several query conditions:
 - `WhereIn` takes a `[]any`, so a `[]int64` has to be copied into one first.
 - `Where("column", nil)` never matches anything, since nothing equals `NULL` in SQL. Use `WhereNull`.
 - `HasMany`, `HasOne` and `BelongsToMany` relations have `WhereNull` and `WhereNotNull` too, next to `Where` and `WhereIn`. See [Relationships](relationships.md).
+
+### Or
+
+`Or` is an alternative to the condition right before it, and to nothing else:
+
+```go
+// workspace_id = 1 AND (status = 'open' OR status = 'late')
+Todo{}.DB(ctx).Where("workspace_id", 1).Where("status", "open").Or("status", "late")
+```
+
+So `Or` never lets rows through that an earlier `Where` keeps out.
+
+**Before v0.1.23** it was an alternative to everything before it, and the query above also found late todos in other workspaces. Look through your uses of `.Or(` when you upgrade.
+
+### Groups
+
+`WhereGroup` puts its conditions in parentheses, so they count as one. Inside it you write a query as usual:
+
+```go
+// workspace_id = 1 AND ((status = 'open' AND priority > 3) OR status = 'late')
+Todo{}.DB(ctx).Where("workspace_id", 1).WhereGroup(func(query *Todo) {
+    query.WhereGroup(func(query *Todo) {
+        query.Where("status", "open").Where("priority", ">", 3)
+    }).Or("status", "late")
+})
+```
+
+`OrGroup` is a group as an alternative to the condition right before it. This is the same query:
+
+```go
+Todo{}.DB(ctx).Where("workspace_id", 1).Where("status", "late").OrGroup(func(query *Todo) {
+    query.Where("status", "open").Where("priority", ">", 3)
+})
+```
+
+A group without conditions adds nothing.
+
+### Column names and operators
+
+Values are always sent apart from the SQL. Column names and operators can't be, so they are checked (from v0.1.23):
+
+- **A column** is a name, such as `title`, `todos.title` or `"order"` in quotes.
+- **An operator** is one the database has, such as `=`, `!=`, `<`, `>=`, `LIKE`, `ILIKE` or `IS NOT`.
+
+Anything else fails the query. It isn't sent, and [`Err()`](#errors) or the returned error says why:
+
+```go
+User{}.DB(ctx).OrderBy("name DESC") // fails: write OrderByDesc("name")
+User{}.DB(ctx).OrderBy("RANDOM()")  // fails: write raw SQL
+```
+
+Still choose from a list of your own when the visitor picks the column to sort by. The check stops SQL, but not sorting by a column nobody should know about.
 
 
 ## Eager loading

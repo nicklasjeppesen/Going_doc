@@ -55,7 +55,7 @@ import "github.com/nicklasjeppesen/going_internal/super/security"
 user.Password = security.HashPassword(password)
 ```
 
-`auth.Attempt()` checks it at login. To check a password yourself, for example before the user changes it:
+`auth.Attempt()` checks it at login. It doesn't know about [soft deleted](db.md#soft-delete) users, so check that yourself. To check a password yourself, for example before the user changes it:
 
 ```go
 if !security.CheckPasswordhash(currentPassword, user.Password) {

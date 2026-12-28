@@ -67,7 +67,7 @@ Change the two time columns as described in [Known limits](#known-limits), and p
 Two methods add several columns, or one with a fixed name:
 
 - `Timestamps()` adds `created_at` and `updated_at`, both nullable.
-- `SoftDeletes()` adds a nullable `deleted_at`. It only adds the column. You filter on it yourself.
+- `SoftDeletes()` adds a nullable `deleted_at`. It only adds the column. Map it with `SoftDelete` in the model to use it, see [Soft delete](db.md#soft-delete).
 
 
 ## Modifiers

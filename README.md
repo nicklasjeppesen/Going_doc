@@ -16,9 +16,10 @@ Going is built on top of Go's standard library and provides an opinionated, conv
 | [Collections](going_docs/collections.md) | Generic `Collection[T]` type |
 | [Concerns / Mixins](going_docs/concerns.md) | Composition patterns and polymorphic associations |
 | [DI Container](going_docs/container.md) | Dependency injection for controllers |
-| [Database / ORM](going_docs/db.md) | ActiveRecord ORM, casts, queries, pagination |
+| [Database / ORM](going_docs/db.md) | ActiveRecord ORM, casts, queries, soft delete, pagination |
 | [Events](going_docs/events.md) | Domain event dispatcher, listeners, publishing |
-| [Jobs](going_docs/jobs.md) | Background job scheduler |
+| [Jobs](going_docs/jobs.md) | Background jobs, at an interval or at fixed times |
+| [Logging](going_docs/logging.md) | `slog`, `LOG_FORMAT` and `LOG_LEVEL`, slow queries, panics |
 | [Middleware](going_docs/middleware.md) | HTTP middleware and middleware groups |
 | [Migration](going_docs/migration.md) | Database migrations (SQLite, PostgreSQL) |
 | [Relationships](going_docs/relationships.md) | BelongsTo, HasOne, HasMany, BelongsToMany, Polymorphic |
@@ -44,7 +45,8 @@ Going follows a Laravel/Rails-inspired MVC architecture:
 7. **Response**: `Response.PrintJson()`, `Response.Redirect()`, `Fail.StatusNotFound()`
 8. **Auth**: Cookie-based JWT with bcrypt password hashing
 9. **WebSocket**: Hub-based architecture with rooms and event routing
-10. **Background Jobs**: Ticker-based scheduler with overlap prevention
+10. **Background Jobs**: Scheduler that runs jobs at an interval or at fixed times, with overlap prevention
 11. **Domain Events**: Publish/subscribe dispatcher for DDD side effects, recorded on models and published by commands
-12. **CLI**: Cobra-based `make:` commands for code generation
-13. **Views**: Dual view system - Inertia.js or server-side Go templates
+12. **Logging**: `log/slog`, as plain text or JSON, with slow queries and panics
+13. **CLI**: Cobra-based `make:` commands for code generation
+14. **Views**: Dual view system - Inertia.js or server-side Go templates
