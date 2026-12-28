@@ -3,9 +3,12 @@
 - [Introduction](#introduction)
 - [Creating a container](#creating-a-container)
 - [Registering services](#registering-services)
+- [Factories with arguments](#factories-with-arguments)
+- [Resolving by hand](#resolving-by-hand)
 - [Using with the router](#using-with-the-router)
 - [Resolving in controllers](#resolving-in-controllers)
 - [Singleton pattern](#singleton-pattern)
+- [Event listeners](#event-listeners)
 
 
 ## Introduction
@@ -24,7 +27,7 @@ container := customrouter.NewContainer()
 
 ## Registering services
 
-Register services by providing a zero-arg factory function. The return type becomes the key for resolution:
+Register services by providing a factory function. Its return type becomes the key for resolution:
 
 ```go
 // Register a user service
@@ -43,7 +46,44 @@ container.Register(func() *cache.Cache {
 })
 ```
 
-Dependencies between services are resolved lazily. If `UserService` depends on `MailService`, the container will create `MailService` first and inject it when `UserService` is resolved.
+A factory must return exactly one value. Registering the same type again replaces its binding.
+
+
+## Factories with arguments
+
+A factory can take parameters, like a controller's `Loader`. Each parameter is resolved from the container by its type, so a service gets what it depends on without you wiring it by hand:
+
+```go
+container.Register(func() *service.Store { return service.Default() })
+container.Register(func(store *service.Store) todo.Repository {
+    return infrastructure.NewTodoRepository(store)
+})
+container.Register(func(todos todo.Repository, publisher events.Publisher) *todo.Commands {
+    return &todo.Commands{Todos: todos, Events: publisher}
+})
+```
+
+The order of the `Register` calls doesn't matter: nothing is built until a type is resolved. At that point the container builds what the factory needs first, then calls the factory. Each value is built once and shared (see [Singleton pattern](#singleton-pattern)).
+
+Wiring mistakes panic the first time the binding is resolved, normally at startup when the router resolves the Loaders:
+
+- **A parameter type that isn't registered.** The message names the factory's return type, the missing type and the chain that led there, for example `the factory for todo.Repository needs *service.Store (param 0), which is not registered (chain: *todo.Commands → todo.Repository → *service.Store)`.
+- **A cycle.** When A needs B and B needs A, the message lists the chain: `dependency cycle: A → B → A`.
+
+The container is safe for concurrent use. Each factory runs once even when many goroutines resolve the same type at the same time, and a factory that needs another binding doesn't deadlock.
+
+
+## Resolving by hand
+
+Code that isn't a controller can ask the container directly:
+
+```go
+todos := customrouter.Resolve[todo.Repository](container) // panics when nothing is registered for it
+
+value, ok := container.Resolve(reflect.TypeFor[todo.Repository]()) // false when nothing is registered
+```
+
+`container.Resolve(t reflect.Type) (reflect.Value, bool)` is also what `events.WithResolver` uses (see [Event listeners](#event-listeners)).
 
 
 ## Using with the router
@@ -107,3 +147,17 @@ container.Register(func() *services.UserService {
     return services.NewUserService()
 })
 ```
+
+
+## Event listeners
+
+A dispatcher created with `events.WithResolver(container)` resolves the parameters of listener factories from the container, the way the router resolves a `Loader`:
+
+```go
+dispatcher := events.New(events.WithResolver(container))
+
+// func LogTodoCompleted(todos todo.Repository) func(context.Context, model.TodoCompleted) error
+events.On(dispatcher, listeners.LogTodoCompleted)
+```
+
+See [Events: listener factories](events.md#listener-factories).

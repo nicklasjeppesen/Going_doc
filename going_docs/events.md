@@ -11,6 +11,8 @@
 - [Publishing from a service](#publishing-from-a-service)
 - [Recording events on the model](#recording-events-on-the-model)
 - [Publishing events](#publishing-events)
+- [Delivering to one listener](#delivering-to-one-listener)
+- [The outbox](#the-outbox)
 - [Dispatcher options](#dispatcher-options)
 - [Error handling](#error-handling)
 - [Context and cancellation](#context-and-cancellation)
@@ -186,6 +188,51 @@ func RegisterEvents(dispatcher *events.Dispatcher) {
 ```
 
 Registering the same event twice is not an error. The handlers are called in the order they were registered, and a handler that fails never stops the next one.
+
+### Listener factories
+
+A listener often needs something from the app: a repository to write the activity log, a push service. Write it as a **factory**, a function that takes those dependencies and returns the listener, and let the dispatcher resolve the parameters from the DI container, the way the router resolves a controller's `Loader`:
+
+```go
+// app/events/listeners/todo.go
+func LogTodoCompleted(todos todo.Repository) func(context.Context, model.TodoCompleted) error {
+    return func(ctx context.Context, e model.TodoCompleted) error {
+        return todos.Log(ctx, e.TodoID, "afsluttede todoen")
+    }
+}
+
+func LogNoteAdded(todos todo.Repository, notes note.Repository) func(context.Context, model.NoteAdded) error {
+    return func(ctx context.Context, e model.NoteAdded) error { /* … */ }
+}
+```
+
+```go
+dispatcher := events.New(events.WithResolver(container))
+
+func RegisterEvents(dispatcher *events.Dispatcher) {
+    events.On(dispatcher, LogTodoCompleted)                     // todo.Repository from the container
+    events.On(dispatcher, LogNoteAdded)                         // two dependencies
+    events.On(dispatcher, NotifyCompleted, events.Async())
+}
+```
+
+The two functions run at different times and get different things:
+
+| | The factory | The listener it returns |
+|---|---|---|
+| Runs | Once, when `On` registers it (at startup) | Once per event |
+| Gets | Its dependencies, resolved by type from the `Resolver` | The `ctx` and the event |
+| Fails | With a panic at startup (a dependency that can't be resolved) | With an error, returned to `Publish` or retried by the outbox |
+
+So keep per-event work out of the factory body: whatever it does happens once, and its values are shared by every event.
+
+`events.On` takes either a listener, `func(ctx context.Context, e E) error`, or a factory that returns one. A factory is named after itself (`listeners.LogTodoCompleted`, see [Delivering to one listener](#delivering-to-one-listener)), its event type is recorded for the outbox, and `Async()` and `Name()` work as for any listener. You can also call the factory yourself and pass the listener, which needs no `Resolver` and gets the same name. That is handy in tests:
+
+```go
+events.On(dispatcher, listeners.LogTodoCompleted(fakeTodos))
+```
+
+`events.WithResolver(r)` takes any `events.Resolver`, an interface with `Resolve(t reflect.Type) (reflect.Value, bool)`. `*customrouter.Container` fulfils it, but `super/events` doesn't import the router. `On` panics at registration when the listener is not a func, has the wrong shape, is a factory whose parameter the `Resolver` can't resolve, or is a factory passed to a dispatcher without `WithResolver`.
 
 ### Typed listeners
 
@@ -538,7 +585,7 @@ The listener is sync, so the event has been received when `Register` returns.
 
 ### When the event must never be lost
 
-The store and the publish are two steps. The listeners run from an in-memory queue, so if the process dies between the two, or before the queued async listeners have run, the event is lost while the user is stored. For most events that is acceptable. For the ones that are not, a payment for example, store the event in an outbox table in the same database transaction as the change, and let a job publish the rows from that table.
+The store and the publish are two steps. The listeners run from an in-memory queue, so if the process dies between the two, or before the queued async listeners have run, the event is lost while the user is stored. For most events that is acceptable. For the ones that are not, a payment for example, store the event in an outbox table in the same database transaction as the change, and let a job publish the rows from that table. `super/events/outbox` does exactly that, see [The outbox](#the-outbox).
 
 
 ## Recording events on the model
@@ -767,6 +814,130 @@ if err := dispatcher.Dispatch(ctx, domain.UserRegistered{ID: user.Id, Email: use
 | Use for | jobs, schedulers, background work | controllers, the default from a request | when every listener must finish before the caller goes on |
 
 Publishing inside a listener is fine, and it is how a chain of events is built. Prefer a sync listener for the link that publishes: an async listener that publishes takes up a worker while it waits for room in the queue, and if every worker does that at once while the queue is full, nothing is left to empty it.
+
+
+## Delivering to one listener
+
+`Publish` runs every listener of an event. That is what you want most of the time, but not when you retry: an event stored in an outbox table (see [When the event must never be lost](#when-the-event-must-never-be-lost)) whose mail listener failed should retry the mail, not write the activity log a second time. Named listeners make that possible. Think of them as one job per side effect.
+
+Every listener registered with `On` or `ListenTo` has a name. Without options it is named after the function you pass, so a listener is usually just its function, or a factory that gets what it needs and returns the listener:
+
+```go
+// listeners/todo.go
+func LogTodoCreated(todos todo.Repository) func(context.Context, model.TodoCreated) error {
+    return func(ctx context.Context, e model.TodoCreated) error {
+        return todos.Log(ctx, e.TodoID, "oprettede todoen")
+    }
+}
+
+// listeners/register.go
+events.On(dispatcher, LogTodoCreated(todos))                    // "listeners.LogTodoCreated"
+events.On(dispatcher, NotifyCompleted(todos), events.Async())   // "listeners.NotifyCompleted"
+events.On(dispatcher, audit.onCompleted)                        // "listeners.(*auditor).onCompleted"
+```
+
+The name is the function's Go name, made short (`events.FuncName` shows it):
+
+- The package path is dropped up to its last `/`: `kontoret/internal/app/events/listeners.LogTodoCreated` becomes `listeners.LogTodoCreated`.
+- Closure suffixes (`.func1`, `.func2`, …) are dropped, so the closure a factory returns is named after the factory.
+- The method value suffix `-fm` is dropped.
+
+`events.Name` overrides the derived name, and an inline func literal needs it. A literal would get the name of the function it is written in, and every literal there would share it, so a literal registered without `Name` stays unnamed:
+
+```go
+events.On(dispatcher, listeners.LogCompleted, events.Name("todo.completed/log"))
+events.On(dispatcher, func(ctx context.Context, e TodoCompleted) error { /* … */ }, events.Name("todo.completed/metrics"))
+dispatcher.ListenAll(listeners.Audit, events.Name("audit")) // named listener for every event
+```
+
+`ListenTo` takes the same options and derives names the same way. `ListenAll` and `Listen` don't derive one: give a wildcard listener `Name` to make it named.
+
+`Listeners` tells an outbox which deliveries an event needs, and `Deliver` runs one of them. [The outbox](#the-outbox) is built on the two. You only call them yourself when you write your own.
+
+How it behaves:
+
+- `Listeners(event)` returns the named listeners of the event in registration order: its own first, then the named wildcard ones. `Async` says whether it was registered with `Async()`. Unnamed listeners (`Listen`, inline literals without `Name`, wildcard listeners without `Name`) are left out.
+- `Deliver(ctx, event, name)` runs only that listener, inline in the calling goroutine, whatever its mode. It returns the listener's error, and a panic comes back as an error. When the event has no listener with that name the error wraps `events.ErrNoListener`, and after `Shutdown` it is `events.ErrShutdown`.
+- `Publish`, `PublishDetached` and `Dispatch` don't change: they still run every listener, named or not.
+
+**Names must be stable.** The outbox stores them, so a name is part of your data. A derived name changes when you rename the function or move it to another package. After such a deploy, the deliveries still pending under the old name find no listener and are given up (`events.ErrNoListener`), so their side effect never runs. When that matters, pin the name with `events.Name` and never change it while rows may still point at it.
+
+A name must not be empty and must be unique per event. Registering a duplicate panics at startup, including the same factory registered twice for one event without `Name`; `events.Name` tells them apart. A named wildcard listener belongs to every event, so its name can't be reused by any of them.
+
+
+## The outbox
+
+`super/events/outbox` is a transactional outbox. The events are stored in the same database transaction as the change they are about, then delivered to each named listener on its own and retried per listener. An event is never lost once its change is stored, and never delivered for a change that rolled back.
+
+```
+db.Transaction ──▶ Update the todo
+               ──▶ relay.Store(ctx, events...)        domain_events, same transaction
+commit
+relay.Flush ──▶ fan out: one event_deliveries row per named listener
+            ──▶ sync deliveries: listener + "delivered" in one transaction
+            ──▶ async deliveries: in the background
+relay.Job ──▶ every 30 s: Retry what failed or was left behind
+```
+
+### Setting it up
+
+Add the two tables, `domain_events` and `event_deliveries`, to your migrations. The SQL is in `outbox.SQLiteSchema` and `outbox.PostgresSchema` (or `outbox.Schema(driver)` with the `DB_CONNECTION` name). They live on the default connection.
+
+```go
+dispatcher := events.New()
+listeners.Register(dispatcher) // On/ListenTo listeners are named after their function
+
+relay := outbox.NewRelay(dispatcher, outbox.WithActor(
+    func(ctx context.Context) int64 { return auth.UserID(ctx) },  // who caused the event, 0 = nobody
+    func(ctx context.Context, id int64) (context.Context, error) { // run its listeners as them
+        user, err := users.Find(ctx, id)
+        return auth.WithUser(ctx, user), err
+    },
+))
+
+container.Register(func() events.Publisher { return relay }) // commands publish through the relay
+scheduler.CreateJob(relay.Job())                            // retries every 30 s
+```
+
+Without `WithActor`, no actor is stored and listeners run with the delivery's context as it is.
+
+The relay needs no list of your event types. A stored event is JSON, and the relay decodes it into the type the dispatcher learned when a listener for it was registered with `On` or `ListenTo` (`dispatcher.EventType(name)`). Two different types can't share an event name: registering the second one panics at startup, like a duplicate listener name. `relay.Know(MyEvent{})` is only needed for an event whose listeners don't name its type (`Listen`, or a named `ListenAll`), and it wins over the dispatcher.
+
+### Storing and publishing
+
+A repository stores a model's events in the transaction that saves the model. The command publishes after that:
+
+```go
+// The repository's Save
+func (r *TodoRepository) Save(ctx context.Context, t *model.Todo) error {
+    return db.Transaction(ctx, func(ctx context.Context) error {
+        if err := t.DB(ctx).Update(); err != nil {
+            return err
+        }
+        return r.relay.Store(ctx, t.ReleaseEvents()...)
+    })
+}
+
+// The command, after Save: the list is empty, so this only flushes the outbox
+return d.Events.PublishAll(ctx, t.ReleaseEvents()...)
+```
+
+- **`Store(ctx, events...)`** saves the events through the ORM with `ctx`, so inside `db.Transaction` they join its transaction.
+- **`PublishAll(ctx, events...)`** stores the events it gets, then flushes. Called inside `db.Transaction`, it flushes only after the commit (`db.AfterCommit`), and after a rollback nothing is stored or delivered. Only an error from storing is returned. A failing delivery is retried, not returned.
+- **`Flush(ctx)`** fans out what is pending and runs the pending deliveries. Sync ones run in the calling goroutine, async ones in the background. `Wait()` waits for the background ones.
+- **`Retry(ctx)`** frees claims older than a minute (a process died) and runs everything that is pending, all in the calling goroutine. `Job()` calls it every 30 seconds.
+
+### How a delivery runs
+
+- **One delivery per named listener.** Unnamed listeners are never run for events that go through the outbox. `On`/`ListenTo` listeners are named after their function; pin a name with `events.Name` when it must survive a rename, see [Delivering to one listener](#delivering-to-one-listener).
+- **A sync delivery is one transaction.** Its listener runs in `db.Transaction` together with the mark "delivered". What the listener writes through models made with its `ctx` (or `db.Conn(ctx)`) commits with the mark or not at all, so a listener that only changes the database runs exactly once. Write through `ctx`: on SQLite, a write through another connection waits for that transaction.
+- **An async delivery runs in a goroutine** without a transaction, and is delivered at least once. A push or a mail can't be rolled back, so such a listener must tolerate running twice.
+- **Retries:** a failing delivery keeps its error in `last_error` and is tried again, up to `outbox.MaxAttempts` (10) times. Only that listener runs again, not the others of the event. A delivery whose listener no longer exists (`events.ErrNoListener`) is given up and marked with the reason.
+- **Claims:** a process claims a row with a conditional `UPDATE … WHERE claimed_at = ''` before it works on it, so two processes never run the same delivery.
+- **Events without listeners:** an event with no named listeners is marked published and gets no deliveries, also when no type is known for it.
+- **Unknown events:** an event that has listeners but no known type (no typed listener and not passed to `Know`), or whose JSON doesn't decode, stays in `domain_events` with its error and is tried again.
+
+Events are stored as JSON, so their fields must survive `json.Marshal` and `json.Unmarshal`, and an event name must never change while rows may still carry it.
 
 
 ## Dispatcher options
@@ -1026,16 +1197,19 @@ Two things to know when a test goes through the real router:
 ### Dispatcher
 
 - `events.New(options ...Option) *Dispatcher` - Create a dispatcher and start its workers
-- `events.On(dispatcher, handler, options ...ListenOption)` - Register a typed handler, sync unless `Async()` is passed
+- `events.On(dispatcher, listener any, options ...ListenOption)` - Register a typed handler, or a factory that returns one (its parameters resolved through `WithResolver`), sync unless `Async()` is passed
 - `dispatcher.Listen(name string, handler Handler)` - Register a handler for a name, it follows the caller
-- `events.ListenTo(dispatcher, handler)` - Register a typed handler that follows the caller
-- `dispatcher.ListenAll(handler Handler)` - Register a handler for every event
+- `events.ListenTo(dispatcher, handler, options ...ListenOption)` - Register a typed handler that follows the caller
+- `dispatcher.ListenAll(handler Handler, options ...ListenOption)` - Register a handler for every event
 - `dispatcher.Forget(name string)` - Drop the handlers of a name
 - `dispatcher.HasListeners(name string) bool` - Whether anything listens for a name
 - `dispatcher.Names() []string` - The sorted names that currently have a handler
 - `dispatcher.Publish(ctx, event) error` - Run the sync listeners, queue the event for the rest when they all succeeded
 - `dispatcher.PublishDetached(ctx, event) error` - `Publish` without the cancellation of the calling context
 - `dispatcher.PublishAll(ctx, events ...Event) error` - `PublishDetached` for each event in order, the errors joined
+- `dispatcher.Listeners(event Event) []ListenerInfo` - The named listeners of the event, in registration order
+- `dispatcher.Deliver(ctx, event, name string) error` - Run only the listener called name, inline
+- `dispatcher.EventType(name string) (reflect.Type, bool)` - The Go type of an event name, learned from `On`/`ListenTo`
 - `dispatcher.Dispatch(ctx, event) error` - Call every listener now, return their errors
 - `dispatcher.Failures() []error` - The errors collected from asynchronous listeners
 - `dispatcher.ClearFailures() int` - Drop them and return how many were dropped
@@ -1046,12 +1220,30 @@ Two things to know when a test goes through the real router:
 - `events.WithWorkers(count int)` - How many listeners run at the same time, default 4
 - `events.WithBuffer(size int)` - How many events may wait in the queue, default 256
 - `events.WithErrorHandler(handler func(error))` - Called for every asynchronous failure
+- `events.WithResolver(r events.Resolver)` - Resolve the parameters of listener factories, e.g. with a `*customrouter.Container`
+- `events.Resolver` - Interface with `Resolve(t reflect.Type) (reflect.Value, bool)`
 
 ### Recording on models (`super/db`)
 
 - `model.Record(event events.Event)` - Record that something happened to the model, published later by whoever saves it
 - `model.ReleaseEvents() []events.Event` - The recorded events in order, and forget them; every model is an `events.Recorder`
 
+### Outbox (`super/events/outbox`)
+
+- `outbox.NewRelay(dispatcher, options ...Option) *Relay` - A relay that delivers with the dispatcher
+- `outbox.WithActor(actor, restore)` - Store who caused an event and run its listeners as them
+- `relay.Know(prototypes ...events.Event)` - Optional: event types no typed listener names (normally learned from the dispatcher)
+- `relay.Store(ctx, events ...events.Event) error` - Save events, in the transaction `ctx` carries
+- `relay.PublishAll(ctx, events ...events.Event) error` - Store, then flush (after the commit inside a transaction)
+- `relay.Flush(ctx) error` / `relay.Retry(ctx) error` / `relay.Wait()` - Deliver what is pending, retry, wait for async deliveries
+- `relay.Job() jobs.Job` - Retry every 30 seconds
+- `outbox.Schema(driver) (string, error)`, `outbox.SQLiteSchema`, `outbox.PostgresSchema` - The tables
+- `outbox.MaxAttempts`, `outbox.StaleClaim`, `outbox.RetryInterval` - 10, one minute, 30 seconds
+
 ### Listener options
 
 - `events.Async()` - Run the listener on the worker pool instead of before `Publish` returns
+- `events.Name(name string)` - Give the listener a stable name for `Listeners` and `Deliver` (overrides the name derived from the function)
+- `events.FuncName(handler any) string` - The name `On`/`ListenTo` derive from a function
+- `events.ListenerInfo` - `Name string` and `Async bool` of a named listener
+- `events.ErrNoListener` - Wrapped by `Deliver` when the event has no listener with that name

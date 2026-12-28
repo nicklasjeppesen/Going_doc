@@ -8,7 +8,7 @@
 //   - collections.md     - Generic Collection[T] type
 //   - concerns.md        - Mixins and polymorphic associations
 //   - container.md       - Dependency injection container
-//   - db.md              - ActiveRecord ORM, queries, pagination
+//   - db.md              - ActiveRecord ORM, casts, queries, pagination
 //   - events.md          - Domain event dispatcher and listeners
 //   - jobs.md            - Background job scheduler
 //   - migration.md       - Database migrations

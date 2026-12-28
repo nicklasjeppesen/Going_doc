@@ -229,9 +229,9 @@ func (c *UserController) Loader(userService *services.UserService, mailService *
     return c
 }
 
-func (c *UserController) Index(r request.Requestbase) {
+func (c *UserController) Index(r request.Requestbase) func(http.ResponseWriter, *http.Request) {
     users := c.userService.GetAll()
-    response.NewResponse().PrintJson(users).ServeHTTP(r.W, r.R)
+    return response.NewResponse().PrintJson(users)
 }
 ```
 

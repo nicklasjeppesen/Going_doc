@@ -9,6 +9,7 @@
 - [HasManyMorph](#hasmanymorph)
 - [Saving related records](#saving-related-records)
 - [Query modifiers](#query-modifiers)
+- [Counting related records](#counting-related-records)
 
 
 ## Introduction
@@ -158,7 +159,7 @@ for _, user := range company.Users().Items() {
 
 ### Pivot table convention
 
-The pivot table is named alphabetically by combining both model names: `company_user`, with columns `company_id` and `user_id`. You can customize the name with `PivotTableName()`.
+The pivot table is named alphabetically by combining both model names: `company_user`, with columns `company_id` and `user_id`. You can customize the name with `PivotTableName()`. The pivot table needs no `id` column of its own. Only the two keys and the `Pivots` columns are read.
 
 ### Pivot columns
 
@@ -186,8 +187,10 @@ for _, user := range company.Users().Items() {
 // Attach a new record to the pivot
 relation.Attach(userId)
 
-// Detach a record from the pivot
+// Detach records from the pivot (one or several ids; none = all of the parent's rows)
 relation.Detach(userId)
+relation.Detach(3, 7)
+relation.Detach()
 
 // Update an existing pivot record
 relation.UpdateExistingPivot(userId, map[string]any{"active": false})
@@ -408,3 +411,23 @@ func (c *Company) ActiveUsers() HasMany[*User] {
 ```
 
 Modifiers are applied when the relationship is loaded via eager loading (`With()`).
+
+Modifiers are also respected when the relationship is counted (`WithCount()`).
+
+
+## Counting related records
+
+`WithCount` counts a relation for every row a query returns, with one grouped query per relation instead of one per row. `RelationCount` reads the count:
+
+```go
+companies := Company{}.DB(ctx).WithCount("Users", "ActiveUsers").Get()
+companies[0].RelationCount("ActiveUsers") // only the users the relation's Where lets through
+```
+
+| Relation | Counted with |
+|---|---|
+| `HasMany` | `SELECT <fk>, COUNT(*) FROM <related> WHERE <fk> IN (…) <relation's Where> GROUP BY <fk>` |
+| `HasManyMorph` | the same, with `<morph>_type` = the parent's name |
+| `BelongsToMany` | the pivot rows (with `WherePivot`), then which related rows exist and match the relation's `Where` |
+
+A row with nothing related counts 0. `BelongsTo`, `HasOne` and `BelongsToMorph` can't be counted, and `WithCount` panics for them. Count one row's children with the plain query instead, for example `Post{}.DB(ctx).Where("user_id", id).Count()`. See [Counting](db.md#counting).

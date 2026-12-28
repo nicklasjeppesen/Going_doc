@@ -11,6 +11,8 @@
   - [make:cert](#makecert)
   - [make:migration](#makemigration)
 - [Migrate](#migrate)
+  - [migrate:rollback](#migraterollback)
+  - [migrate:status](#migratestatus)
 
 
 ## Introduction
@@ -137,7 +139,7 @@ Generate a new timestamped SQL migration file:
 art make:migration create_users_table
 ```
 
-This creates a file at `internal/database/migrations/scripts/` with a timestamp prefix. The file is driver-specific (SQLite or PostgreSQL based on your `DB_CONNECTION` env var).
+This creates a file at `internal/database/migrations/scripts/` with a timestamp prefix. The file is driver-specific (SQLite or PostgreSQL based on your `DB_CONNECTION` env var), and has an `-- +up` and a `-- +down` section. See [Migration](migration.md).
 
 
 ## Migrate
@@ -148,7 +150,31 @@ Run all pending database migrations:
 art migrate
 ```
 
-This reads the `DB_CONNECTION` from your `.env` file and applies all pending migration scripts.
+This reads the `DB_CONNECTION` from your `.env` file and applies all pending migration scripts. It exits with an error code when one fails.
+
+### migrate:rollback
+
+Undo everything the last `art migrate` ran:
+
+```
+art migrate:rollback
+```
+
+Undo the last two migrations instead:
+
+```
+art migrate:rollback --step=2
+```
+
+Only migrations with a `-- +down` section can be undone. See [Roll back](migration.md#roll-back).
+
+### migrate:status
+
+Show which migrations have run:
+
+```
+art migrate:status
+```
 
 ### Supported databases
 
@@ -163,7 +189,7 @@ DB_CONNECTION=sqlite
 DB_PATH=./database.db
 
 # PostgreSQL
-DB_CONNECTION=postgres
+DB_CONNECTION=Postgres
 DB_HOST=localhost
 DB_USER=user
 DB_PASS=password

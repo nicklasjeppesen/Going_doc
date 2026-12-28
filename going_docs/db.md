@@ -2,12 +2,17 @@
 
 - [Introduction](#introduction)
 - [Setup](#setup)
+- [Column types and casts](#column-types-and-casts)
+- [Encryption](#encryption)
 - [Querying](#querying)
+- [Errors](#errors)
 - [Create](#create)
 - [Update](#update)
 - [Delete](#delete)
+- [Callbacks](#callbacks)
 - [Where conditions](#where-conditions)
 - [Eager loading](#eager-loading)
+- [Counting](#counting)
 - [Transactions](#transactions)
 - [Select (raw queries)](#select-raw-queries)
 - [Pagination](#pagination)
@@ -75,6 +80,233 @@ func (user *User) columns() Columns {
 - `validate:"..."` tags are used by the validation system.
 
 
+## Column types and casts
+
+A field of type `string`, `int64`, `float64`, `bool` or `time.Time` is mapped with just a pointer to it. Any other type needs a **cast**, which converts between the field and the column. Reading a column into another type without a cast panics.
+
+```go
+type Status string
+
+const (
+    StatusLead   Status = "lead"
+    StatusActive Status = "active"
+    StatusClosed Status = "closed"
+)
+
+type Priority int64
+
+const (
+    PriorityLow Priority = iota + 1 // start at 1, so 0 means "not set"
+    PriorityNormal
+    PriorityHigh
+)
+
+type Address struct {
+    Street string `json:"street"`
+    City   string `json:"city"`
+}
+
+type Customer struct {
+    ActiveRecord[*Customer] `json:"-" swaggerignore:"true" validate:"-"`
+    Name      string     `json:"name" validate:"required"`
+    Active    bool       `json:"active"`
+    Status    Status     `json:"status"`
+    Priority  Priority   `json:"priority"`
+    Address   Address    `json:"address"`
+    Tags      []string   `json:"tags"`
+    DeletedAt *time.Time `json:"deleted_at"`
+}
+
+func (customer *Customer) columns() Columns {
+    return Columns{
+        "name":       &customer.Name,
+        "active":     &customer.Active,
+        "status":     Enum(&customer.Status, StatusLead, StatusActive, StatusClosed),
+        "priority":   Enum(&customer.Priority, PriorityLow, PriorityNormal, PriorityHigh),
+        "address":    JSON(&customer.Address),
+        "tags":       JSON(&customer.Tags),
+        "deleted_at": Nullable(&customer.DeletedAt),
+    }
+}
+```
+
+The cast is only in `Columns`. The rest of the code uses the field's own Go type:
+
+```go
+customer := Customer{}.DB(ctx)
+customer.Name = "Anna"
+customer.Status = StatusLead
+customer.Priority = PriorityHigh
+customer.Address = Address{Street: "Nygade 1", City: "Aarhus"}
+if _, err := customer.Save(); err != nil {
+    return err
+}
+
+urgent := Customer{}.DB(ctx).Where("priority", ">", PriorityLow).Get()
+```
+
+| Cast | Field | Column |
+|---|---|---|
+| `JSON(&field)` | A struct, slice, map or anything else `encoding/json` handles | `TEXT`, or `JSON`/`JSONB` on PostgreSQL. A nil slice, map or pointer is `NULL` |
+| `Nullable(&field)` | A pointer to a `string`, `int`, `int64`, `float64`, `bool`, `time.Time`, or a type based on one of the first five | The same column type, with `NULL` for nil |
+| `Encrypted(&field)`, `BlindIndex(&field)` | A `string`, or a type based on it | `TEXT`. See [Encryption](#encryption) |
+| `Enum(&field, allowed...)` | A `string`, `int`, `int64`, or a type based on one of them | Text or whole number |
+
+### Enum
+
+- **Only the listed values can be written.** Another value makes `Save` and `Update` return an error, and nothing is written. That includes a field that was never set (`""` or `0`), unless you list it.
+- **Any value can be read**, so rows with a value you have since removed from the list still load. Such a value must be changed before the row can be updated.
+- **Prefer text** unless the order matters. With `iota`, only add new values at the end: inserting one changes what the stored numbers mean.
+- `NULL` is read as `""` or `0`.
+
+### NULL without Nullable
+
+A field that isn't a pointer reads `NULL` as its zero value (`""`, `0`, `false`). `Update` writes it back as `NULL` until you change the field. Use `Nullable` when the code has to tell `NULL` from the zero value, or set a column to `NULL`.
+
+### Values that can't be read
+
+If a cast can't read a value, such as invalid JSON, the rest of the row is loaded and [`Err`](#errors) names the column. `Update` returns an error until you set that field, so the stored value isn't overwritten by accident.
+
+### Your own cast
+
+Implement `Cast` with a pointer to the field:
+
+```go
+type Cast interface {
+    ToDatabase() (any, error)     // nil for NULL
+    FromDatabase(value any) error // value is nil for NULL
+}
+```
+
+```go
+// CommaSeparated stores a list as "a,b,c".
+type CommaSeparated struct{ Field *[]string }
+
+func (cast CommaSeparated) ToDatabase() (any, error) {
+    return strings.Join(*cast.Field, ","), nil
+}
+
+func (cast CommaSeparated) FromDatabase(value any) error {
+    switch text := value.(type) {
+    case nil:
+        *cast.Field = nil
+    case string:
+        *cast.Field = strings.Split(text, ",")
+    default:
+        return fmt.Errorf("can't read a %T column into a list", value)
+    }
+    return nil
+}
+
+// in columns():
+"tags": CommaSeparated{&customer.Tags},
+```
+
+Leave the field unchanged when `FromDatabase` returns an error. `ToDatabase` must give the same value every time for the same field: that is how `Update` sees whether it was changed.
+
+
+## Encryption
+
+`Encrypted` stores a text field encrypted, with AES-256-GCM. The code works with the plain text, and the database only sees the encrypted value:
+
+```go
+type Patient struct {
+    ActiveRecord[*Patient] `json:"-" swaggerignore:"true" validate:"-"`
+    Name string `json:"name" validate:"required"`
+    Cpr  string `json:"-"` // ToJson would show the plain text
+    Note string `json:"-"`
+}
+
+func (patient *Patient) columns() Columns {
+    return Columns{
+        "name":      &patient.Name,
+        "cpr":       Encrypted(&patient.Cpr),
+        "cpr_index": BlindIndex(&patient.Cpr), // only needed to search for it
+        "note":      Encrypted(&patient.Note),
+    }
+}
+```
+
+```sql
+CREATE TABLE patients (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    cpr TEXT,
+    cpr_index TEXT UNIQUE,
+    note TEXT,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+```
+
+- **Only text fields** can be encrypted: a `string`, or a type based on it.
+- **`ToJson()` shows the plain text**, so hide the field with `json:"-"`.
+- **Don't rename the table or the column.** Each value is bound to both, so it can't be moved to another column. After a rename the stored values can't be read.
+- **Plain text already in the column isn't encrypted for you**: reading it gives an error. Add a new column for the encrypted value, and copy the old one over in code.
+- `NULL` is read as `""`, and stays `NULL` until you change the field.
+
+### Keys
+
+The keys are in `DB_ENCRYPTION_KEYS`. Make one with:
+
+```bash
+openssl rand -base64 32
+```
+
+```env
+DB_ENCRYPTION_KEYS=<key>
+```
+
+**If you lose the keys, the encrypted data is lost.** Keep a copy, but not together with the database's backups: whoever has both can read everything. Never commit them.
+
+To replace a key, put the new one first and keep the old one after it, separated by a comma:
+
+```env
+DB_ENCRYPTION_KEYS=<new key>,<old key>
+```
+
+The first key encrypts, and all of them can decrypt and search. Then save every row again, so it is encrypted with the new key, and remove the old key when all of them are done:
+
+```go
+query := Patient{}.DB(ctx)
+patients := query.Get()
+if err := query.Err(); err != nil {
+    return err // keep the old key
+}
+for _, patient := range patients {
+    if err := patient.Update(); err != nil {
+        return err
+    }
+}
+```
+
+Go through a large table one page at a time, for example with `After("id", cursor, 500)`.
+
+### Searching
+
+The same text is encrypted to a new value every time, so the database can't compare encrypted values. `BlindIndex` stores a keyed hash (HMAC) of the field next to it, and `WhereEncrypted` searches in that. Give it the name of the encrypted column, not of the index:
+
+```go
+patient := Patient{}.DB(ctx).WhereEncrypted("cpr", "010203-1234").First()
+if err := patient.Err(); err != nil {
+    return err
+}
+```
+
+- **Only exact matches** are found. Upper and lower case count as different, so trim and lowercase an email the same way before saving and searching.
+- **The index shows which rows have the same value** to anyone who can read the database. Don't use it for a field with few possible values, such as a yes or no.
+- **An empty text has no index**, so the index column must allow `NULL`, and `WhereEncrypted` with `""` is an error.
+- **`UNIQUE` on the index column** keeps values unique. While a key is being replaced, it doesn't catch a duplicate between a row with the old key and one with the new.
+- **Adding a `BlindIndex` later**: rows get their index the next time they are saved, and can't be found before that.
+- `WhereNull` and `WhereNotNull` work on the encrypted column.
+
+`Where`, `WhereIn`, `Or`, `OrderBy`, `OrderByDesc` and `CountBy` on an encrypted column or its index make the whole query fail, and so does a mistake in `WhereEncrypted`. `Count`, `Exists`, `CountBy` and `Delete` return the error, and `Get` and `First` give it through [`Err`](#errors).
+
+### When a value can't be read
+
+If the key is missing, or the value was changed or isn't encrypted, the rest of the row is loaded and [`Err`](#errors) names the column. `Update` returns an error instead of overwriting the value, until you set the field yourself.
+
+
 ## Querying
 
 Always call `DB(ctx)` before performing any database operations. The context follows Go's standard `context.Context` pattern.
@@ -96,7 +328,13 @@ users := User{}.DB(context.Background()).Where("age", 30).Get()
 
 ### WhereIn
 ```go
-users := User{}.DB(context.Background()).WhereIn("id", []int64{1, 2, 3}).Get()
+users := User{}.DB(context.Background()).WhereIn("id", []any{1, 2, 3}).Get()
+```
+
+### WhereNull and WhereNotNull
+```go
+active := Customer{}.DB(ctx).WhereNull("deleted_at").Get()
+deleted := Customer{}.DB(ctx).WhereNotNull("deleted_at").Get()
 ```
 
 ### Ordering
@@ -116,10 +354,43 @@ user := User{}.DB(context.Background()).With("Company").First()
 fmt.Println(user.Company().Item()) // returns the related Company
 ```
 
+### Counting
+```go
+n, err := User{}.DB(ctx).Where("age", ">", 30).Count()
+found, err := User{}.DB(ctx).Where("email", email).Exists()
+users := User{}.DB(ctx).WithCount("Posts").Get() // users[0].RelationCount("Posts")
+```
+See [Counting](#counting).
+
 ### Pessimistic locking (PostgreSQL only)
 ```go
 user := User{}.DB(context.Background()).Where("id", 1).LockForUpdate().First()
 ```
+
+
+### Errors
+
+`Get` and `First` don't return an error. A failed query is logged and looks like one without rows, so ask `Err()` when the difference matters. No rows is not an error.
+
+`First` returns the model it was called on, so ask that. `Get` returns a list, so keep the query and ask it:
+
+```go
+user := User{}.DB(ctx).Where("id", id).First()
+if err := user.Err(); err != nil {
+    return err // the query failed
+}
+if user.IsEmpty() {
+    // there is no such user
+}
+
+query := User{}.DB(ctx).Where("age", 30)
+users := query.Get()
+if err := query.Err(); err != nil {
+    return err
+}
+```
+
+`Err()` also covers failing `With` and `WithCount` queries, and values a [cast](#column-types-and-casts) couldn't read.
 
 
 ## Create
@@ -135,7 +406,7 @@ savedUser, err := user.Save() // returns (*User, error) with auto-generated id, 
 
 ## Update
 
-Fetch the record, change the values, and call `Update()`. The ORM uses the primary key for updating:
+Fetch the record, change the values, and call `Update()`. The ORM writes all the model's columns to the row with its primary key, no matter which conditions it was fetched with:
 
 ```go
 user := User{}.DB(context.Background()).Where("id", 1).First()
@@ -148,12 +419,79 @@ if err := user.Update(); err != nil {
 
 ## Delete
 
-Delete a record by fetching it first and calling `Delete()`:
+Delete a record by fetching it first and calling `Delete()`. Only that row is deleted, no matter which conditions it was fetched with:
 
 ```go
 user := User{}.DB(context.Background()).Where("id", 3).First()
 user.Delete()
 ```
+
+On a query that isn't a fetched model, `Delete()` deletes **every** row the conditions match, and the whole table when there are none:
+
+```go
+User{}.DB(ctx).Where("age", "<", 18).Delete()
+```
+
+
+## Callbacks
+
+A model can have methods that run right before it is written. What they change on the model is written too, and an error stops the write:
+
+```go
+var ErrNoTitle = errors.New("an article needs a title")
+
+// Runs before both Save and Update
+func (article *Article) BeforeSave(ctx context.Context) error {
+    article.Title = strings.TrimSpace(article.Title)
+    if article.Title == "" {
+        return ErrNoTitle
+    }
+    return nil
+}
+
+// Runs before Save only
+func (article *Article) BeforeCreate(ctx context.Context) error {
+    article.Slug = strings.ReplaceAll(strings.ToLower(article.Title), " ", "-")
+    return nil
+}
+```
+
+| Call | Callbacks, in order |
+|---|---|
+| `Save()` | `BeforeSave`, `BeforeCreate` |
+| `Update()` | `BeforeSave`, `BeforeUpdate` |
+| `Delete()` on a fetched model | `BeforeDelete` |
+
+`Save`, `Update` and `Delete` return the callback's error, and `errors.Is` finds it:
+
+```go
+if _, err := article.Save(); errors.Is(err, ErrNoTitle) {
+    // show it by the field
+}
+```
+
+`ctx` is the one the model was made with. Use it for queries in the callback, so they run in the same `db.Transaction` (see [Transactions](#transactions)). It doesn't carry a transaction set with `WithTx` or `SetDbConn`, or the one from the deprecated `Transaction` on a model:
+
+```go
+func (company *Company) BeforeDelete(ctx context.Context) error {
+    hasUsers, err := User{}.DB(ctx).Where("company_id", company.Id).Exists()
+    if err != nil {
+        return err
+    }
+    if hasUsers {
+        return errors.New("the company still has users")
+    }
+    return nil
+}
+```
+
+- **Put them on the row**, the struct that embeds `ActiveRecord`. On a rich model that embeds the row they never run.
+- **Use a pointer receiver** (`*Article`). With `Article` the callback changes a copy, and the changes are lost.
+- **The signature must match**: a method with one of the four names that isn't a `func(context.Context) error` makes the write fail, instead of never running.
+- **`Delete()` on a query runs none**, since the rows are never fetched. Neither do raw SQL and the pivot rows of a `BelongsToMany`. Saving through a `HasMany` relation does run them.
+- **A callback can't write its own model**: `article.Update()` in `BeforeSave` returns an error. Just change the fields.
+- **A callback that writes other rows needs a transaction** around the whole write. Without one, those rows stay when the write itself fails.
+- **There are no After callbacks.** For what should happen because of the change, such as sending a mail, [record an event](events.md#recording-events-on-the-model) or use [`db.AfterCommit`](#transactions).
 
 
 ## Where conditions
@@ -165,7 +503,14 @@ The ORM supports several query conditions:
 .Where("column", value)
 
 // WhereIn (for IN clauses)
-.WhereIn("column", []int64{1, 2, 3})
+.WhereIn("column", []any{1, 2, 3})
+
+// Encrypted column with a BlindIndex
+.WhereEncrypted("column", "value")
+
+// NULL or not NULL
+.WhereNull("column")
+.WhereNotNull("column")
 
 // Or condition
 .Or("column", value)
@@ -173,6 +518,10 @@ The ORM supports several query conditions:
 // Polymorphic where
 .WhereMorph("entryable", "User")
 ```
+
+- `WhereIn` takes a `[]any`, so a `[]int64` has to be copied into one first.
+- `Where("column", nil)` never matches anything, since nothing equals `NULL` in SQL. Use `WhereNull`.
+- `HasMany`, `HasOne` and `BelongsToMany` relations have `WhereNull` and `WhereNotNull` too, next to `Where` and `WhereIn`. See [Relationships](relationships.md).
 
 
 ## Eager loading
@@ -193,26 +542,100 @@ user := User{}.DB(ctx).With("Company", "Posts").First()
 See the [Relationships](relationships.md) section for details on defining relationships.
 
 
-## Transactions
+## Counting
 
-Wrap multiple operations in a transaction. If the function returns an error or panics, the transaction is rolled back:
+`Count` and `Exists` end a query like `Get` and `First`, but ask the database instead of loading rows. They use the query's `Where`, `WhereIn` and `Or`. `OrderBy`, `Limit` and `OffSet` are ignored, so `Where(…).Limit(1).Count()` still counts every match. Like every other query, they run in the transaction `ctx` carries (see [Transactions](#transactions)), and a SQL error is returned instead of logged:
 
 ```go
-err := User{}.DB(ctx).Transaction(func(txUser *User) error {
-    txUser.Name = "Updated Name"
-    if _, err := txUser.Save(); err != nil {
-        return err
+open, err := Todo{}.DB(ctx).Where("completed_at", "").Count()          // SELECT COUNT(*) … → int64
+taken, err := User{}.DB(ctx).Where("email", email).Exists()           // SELECT EXISTS (SELECT 1 … LIMIT 1) → bool
+perList, err := Todo{}.DB(ctx).WhereIn("todolist_id", ids).CountBy("todolist_id") // map[any]int64
+```
+
+`CountBy(column)` counts the matching rows per value of `column` (`GROUP BY column`). A value with no rows is missing from the map. The keys come from the driver, which gives `int64` for integer columns, so use `perList[int64(id)]`.
+
+`WhereIn` with an empty list matches nothing: `Count` returns 0 and `Get` returns no rows.
+
+### Counting relations
+
+`WithCount` counts the named relations of every row `Get` or `First` returns, the way `With` loads them. `RelationCount` reads a count:
+
+```go
+todos := Todo{}.DB(ctx).WithCount("Comments", "Assignees").Get()
+for _, t := range todos {
+    fmt.Println(t.Title, t.RelationCount("Comments"), t.RelationCount("Assignees"))
+}
+```
+
+- The names are relation method names, as with `With`.
+- **One grouped query per relation for all rows**: `SELECT todo_id, COUNT(*) … WHERE todo_id IN (…) GROUP BY todo_id`. A `BelongsToMany` takes two queries, one for the pivot rows and one for which related rows exist and match. N rows never mean N queries.
+- **The relation's own modifiers are respected**: a relation method with `.Where("published", 1)` counts only published rows, and `WherePivot` filters a `BelongsToMany` on the pivot table. A pivot row whose related row is gone isn't counted, so the count always matches `len(relation.Items())` after `With`.
+- **A row with no related rows counts 0**, and so does a name `WithCount` wasn't asked for.
+- `HasMany`, `HasManyMorph` and `BelongsToMany` can be counted. `WithCount` with a name that isn't a relation method, or with a relation that can't be counted (`BelongsTo`, `HasOne`, `BelongsToMorph`), panics. If a count query fails, the error is logged, the counts stay 0 and [`Err`](#errors) returns it, the same as a failing `Get`.
+
+
+## Transactions
+
+`db.Transaction` runs a function in a transaction on the default connection (`DB_CONNECTION`). It commits when the function returns nil. It rolls back when the function returns an error (which `Transaction` returns) or panics (the panic goes on after the rollback):
+
+```go
+import "github.com/nicklasjeppesen/going_internal/super/db"
+
+err := db.Transaction(ctx, func(ctx context.Context) error {
+    user := User{}.DB(ctx).Where("id", id).First()
+    user.Name = "Updated Name"
+    if err := user.Update(); err != nil {
+        return err // rolls back
     }
-    // more operations...
-    return nil
+
+    entry := Entry{}.DB(ctx)
+    entry.Name = "renamed"
+    _, err := entry.Save()
+    return err
 })
 ```
 
-You can also attach an existing transaction:
+The transaction travels in the `ctx` the function gets, so you don't pass it around:
 
-```go
-txUser := user.WithTx(tx)
-```
+- **Models made with `DB(ctx)`** inside the function run their queries in the transaction, and so do the relations they load. Make the models you write inside the function. A model made before the transaction began keeps the context it was made with.
+- **Raw SQL** follows it through `db.Conn(ctx)`: the transaction when `ctx` has one, otherwise the shared pool. Write `?` placeholders and wrap the query in `db.Rebind`, which turns them into `$1, $2, …` on Postgres:
+
+  ```go
+  _, err := db.Conn(ctx).ExecContext(ctx, db.Rebind("UPDATE users SET age = ? WHERE id = ?"), 40, id)
+  ```
+
+- **A nested `db.Transaction(ctx, …)`** runs in the outer transaction. It begins nothing and commits nothing, and only the outermost one commits or rolls back.
+- **What must wait for the commit** goes in `db.AfterCommit(ctx, f)`: `f` runs once the outermost transaction has committed, never after a rollback (and right away when `ctx` has no transaction). Deleting a file from disk or sending a notification are typical. `f` gets no context, so capture one from `db.WithoutTx(ctx)`:
+
+  ```go
+  err := db.Transaction(ctx, func(ctx context.Context) error {
+      if err := upload.DB(ctx).Delete(); err != nil {
+          return err
+      }
+      db.AfterCommit(ctx, func() { os.Remove(upload.Path) })
+      return nil
+  })
+  ```
+
+Helpers:
+
+| Function | What it does |
+|---|---|
+| `db.Transaction(ctx, fn)` | Run `fn(ctx)` in a transaction, or in the one `ctx` already has |
+| `db.TxFrom(ctx) *sql.Tx` | The transaction in `ctx`, or nil |
+| `db.Conn(ctx) DBTX` | The transaction in `ctx`, or the shared pool, for raw SQL |
+| `db.Pool() *sql.DB` | The default connection's shared pool, the one the ORM uses. Never `Close` it |
+| `db.Rebind(query)` | `?` placeholders in the default driver's style |
+| `db.AfterCommit(ctx, f)` | Run `f` once the transaction has committed (right away without one, never after a rollback) |
+| `db.WithoutTx(ctx)` | `ctx` without its transaction, for a goroutine that outlives it |
+
+**Use `db.Pool()` for your own raw SQL instead of opening a second `*sql.DB` on the same database.** SQLite allows one writer at a time, and with two pools their writers wait for each other. For the same reason, inside a transaction always write through `ctx` (models made with it, or `db.Conn(ctx)`). On SQLite a write through the pool waits for the transaction's lock until it times out.
+
+### Deprecated: `Transaction` on a model
+
+`user.Transaction(func(tx *sql.Tx) error { … })` still compiles, but it is deprecated: use `db.Transaction(ctx, fn)`. It is now a thin wrapper around `db.Transaction` with the model's context, on the model's database. It sets the tx on that model while the callback runs, hands the callback the `*sql.Tx`, and inside an existing `db.Transaction` it joins that one. Other models in the callback need `WithTx(tx)`, which is why `db.Transaction` and models made with `DB(ctx)` are simpler.
+
+`WithTx(tx)` and `SetDbConn(conn)` stay as low-level tools: they set a connection on one model, and it wins over the transaction in `ctx`.
 
 
 ## Select (raw queries)
@@ -226,12 +649,12 @@ results := User{}.DB(ctx).Select("SELECT * FROM users WHERE age > ?", 25)
 
 ## Pagination
 
-Pagination is built into the ORM. Call `Pagination()` with the HTTP request and the number of items per page:
+`Paginate(page, perPage)` fetches one page. The ORM only knows numbers: `r.PageNumber()` reads `?page=` from the request (1 when it is missing or invalid), and `r.Paginated(page)` makes a JSON response with links. Always set an order first:
 
 ```go
-func (c *SampleController) Get(r request.Requestbase) {
-    users := db.User{}.DB(r.R.Context()).Pagination(r.R, 3)
-    Response.PrintJson(users)
+func (c *SampleController) Get(r request.Requestbase) func(http.ResponseWriter, *http.Request) {
+    users := db.User{}.DB(r.R.Context()).OrderBy("id").Paginate(r.PageNumber(), 3)
+    return response.NewResponse().PrintJson(r.Paginated(users))
 }
 ```
 
@@ -242,7 +665,7 @@ Example response:
     "current_page": 1,
     "data": [
         {
-            "created_at": "0001-01-01T00:00:00Z",
+            "created_at": "2026-06-18T19:28:32Z",
             "email": "nicklas@live.dk",
             "id": 1,
             "name": "Nicklas",
@@ -252,12 +675,15 @@ Example response:
         }
     ],
     "first_page_url": "/sample?page=1",
+    "has_next": true,
     "next_page_url": "/sample?page=2",
     "path": "/sample",
     "per_page": 3,
     "prev_page_url": ""
 }
 ```
+
+The result is a `Page` with `Items`, `Page`, `PerPage` and `HasNext`. `NextPage()` and `PrevPage()` give the page numbers, or 0 when there is none, and `r.PageURL(number)` turns one into a link that keeps the other query parameters.
 
 
 ## Add routes
@@ -285,9 +711,9 @@ type SampleController struct {
     customrouter.BaseController
 }
 
-func (c *SampleController) Get(r request.Requestbase) {
+func (c *SampleController) Get(r request.Requestbase) func(http.ResponseWriter, *http.Request) {
     users := models.User{}.DB(r.R.Context()).AddRoutes("sample").Get()
-    response.NewResponse().PrintJson(users).ServeHTTP(r.W, r.R)
+    return response.NewResponse().PrintJson(users)
 }
 ```
 
@@ -309,12 +735,12 @@ func Samplerouter() *customrouter.MyRouter {
 ```
 
 ```go
-func (c *SampleController) Get(r Request) {
+func (c *SampleController) Get(r request.Requestbase) func(http.ResponseWriter, *http.Request) {
     users := models.User{}.DB(r.R.Context()).AddRoutes(
         "sample",
         map[string]string{"groupId": "1"},
     ).Get()
-    Response.PrintJson(users)
+    return response.NewResponse().PrintJson(users)
 }
 ```
 

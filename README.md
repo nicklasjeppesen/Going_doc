@@ -16,7 +16,7 @@ Going is built on top of Go's standard library and provides an opinionated, conv
 | [Collections](going_docs/collections.md) | Generic `Collection[T]` type |
 | [Concerns / Mixins](going_docs/concerns.md) | Composition patterns and polymorphic associations |
 | [DI Container](going_docs/container.md) | Dependency injection for controllers |
-| [Database / ORM](going_docs/db.md) | ActiveRecord ORM, queries, pagination |
+| [Database / ORM](going_docs/db.md) | ActiveRecord ORM, casts, queries, pagination |
 | [Events](going_docs/events.md) | Domain event dispatcher, listeners, publishing |
 | [Jobs](going_docs/jobs.md) | Background job scheduler |
 | [Middleware](going_docs/middleware.md) | HTTP middleware and middleware groups |
