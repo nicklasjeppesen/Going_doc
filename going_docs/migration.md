@@ -79,6 +79,7 @@ DB_PATH=./database.db
 # or for PostgreSQL:
 DB_CONNECTION=Postgres
 DB_HOST=localhost
+DB_PORT=5432 # may be left out
 DB_USER=user
 DB_PASS=password
 DB_DATABASE=myapp

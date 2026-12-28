@@ -163,6 +163,29 @@ urgent := Customer{}.DB(ctx).Where("priority", ">", PriorityLow).Get()
 
 A field that isn't a pointer reads `NULL` as its zero value (`""`, `0`, `false`). `Update` writes it back as `NULL` until you change the field. Use `Nullable` when the code has to tell `NULL` from the zero value, or set a column to `NULL`.
 
+### Times
+
+On PostgreSQL every time is stored and read in UTC, no matter which time zone the app or the server runs in. Going converts the times you save and search for, and its connections use UTC, so `DEFAULT CURRENT_TIMESTAMP` agrees with them. Convert a time when you show it:
+
+```go
+copenhagen, err := time.LoadLocation("Europe/Copenhagen")
+if err != nil {
+    return err
+}
+fmt.Println(task.Due.In(copenhagen).Format("02.01.2006 15:04"))
+```
+
+- **A `DATE` column gets the date in UTC.** Midnight in Copenhagen is still the day before in UTC, so make the date in UTC. `time.Parse("2006-01-02", …)` already does:
+
+  ```go
+  now := time.Now().In(copenhagen)
+  task.Day = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+  ```
+
+- **Raw SQL** through `db.Conn(ctx)` isn't converted: pass `moment.UTC()`.
+- **Another time zone** for the connection can be chosen with `timezone=…` in your own connection string. Then `DEFAULT CURRENT_TIMESTAMP` in a `TIMESTAMP` column no longer agrees with the times Going writes.
+- **Before v0.1.21** times in `TIMESTAMP` columns were stored in local time, and those rows aren't changed for you. `TIMESTAMPTZ` columns were always right.
+
 ### Values that can't be read
 
 If a cast can't read a value, such as invalid JSON, the rest of the row is loaded and [`Err`](#errors) names the column. `Update` returns an error until you set that field, so the stored value isn't overwritten by accident.
