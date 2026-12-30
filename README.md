@@ -12,7 +12,7 @@ Going is built on top of Go's standard library and provides an opinionated, conv
 |------|-------------|
 | [Application layers](going_docs/layers.md) | Folder layout: db, mixins, model, domain commands, infrastructure, listeners, DI |
 | [Authentication](going_docs/authentication.md) | JWT-based login, logout, and user sessions |
-| [CLI Commands](going_docs/cli.md) | Code generation commands (`make:controller`, `make:model`, etc.) |
+| [CLI Commands](going_docs/cli.md) | The `art` tool: `make:` commands, migrations, `check`, `route:list`, updating Going, encryption key |
 | [Collections](going_docs/collections.md) | Generic `Collection[T]` type |
 | [Concerns / Mixins](going_docs/concerns.md) | Composition patterns and polymorphic associations |
 | [DI Container](going_docs/container.md) | Dependency injection for controllers |
@@ -48,5 +48,5 @@ Going follows a Laravel/Rails-inspired MVC architecture:
 10. **Background Jobs**: Scheduler that runs jobs at an interval or at fixed times, with overlap prevention
 11. **Domain Events**: Publish/subscribe dispatcher for DDD side effects, recorded on models and published by commands
 12. **Logging**: `log/slog`, as plain text or JSON, with slow queries and panics
-13. **CLI**: Cobra-based `make:` commands for code generation
+13. **CLI**: `art`, a Cobra-based tool that generates code, runs migrations, checks the app, shows its routes and updates Going
 14. **Views**: Dual view system - Inertia.js or server-side Go templates

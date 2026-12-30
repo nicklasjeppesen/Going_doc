@@ -280,7 +280,13 @@ CREATE TABLE patients (
 
 ### Keys
 
-The keys are in `DB_ENCRYPTION_KEYS`. Make one with:
+The keys are in `DB_ENCRYPTION_KEYS`. Put a random one in your `.env` with [`art key:encryption`](cli.md#keyencryption) (from v0.1.25):
+
+```bash
+art key:encryption
+```
+
+To set it somewhere else, such as in the environment on a server, make the key yourself:
 
 ```bash
 openssl rand -base64 32
@@ -292,7 +298,7 @@ DB_ENCRYPTION_KEYS=<key>
 
 **If you lose the keys, the encrypted data is lost.** Keep a copy, but not together with the database's backups: whoever has both can read everything. Never commit them.
 
-To replace a key, put the new one first and keep the old one after it, separated by a comma:
+To replace a key, put the new one first and keep the old one after it, separated by a comma. `art key:encryption --rotate` does that in your `.env`:
 
 ```env
 DB_ENCRYPTION_KEYS=<new key>,<old key>
