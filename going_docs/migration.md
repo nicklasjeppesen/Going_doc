@@ -128,6 +128,8 @@ Pending  -      20260702090000_post_slug.sql
 
 Each migration runs in its own transaction, and so does each rollback. One that fails halfway leaves nothing behind.
 
+On PostgreSQL only one can migrate a database at a time (from v0.1.29). When two servers are deployed at once, the second prints `Waiting for another migration to finish`, and goes on when the first is done.
+
 Some statements don't work in a transaction. Put `-- +no-transaction` in the file to run it without one:
 
 ```sql

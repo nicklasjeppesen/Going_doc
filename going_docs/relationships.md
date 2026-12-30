@@ -9,12 +9,15 @@
 - [HasManyMorph](#hasmanymorph)
 - [Saving related records](#saving-related-records)
 - [Query modifiers](#query-modifiers)
+- [Relations built on other relations](#relations-built-on-other-relations)
 - [Counting related records](#counting-related-records)
 
 
 ## Introduction
 
-Going ActiveRecord provides a set of relationship types for creating associations between your models. The relationship methods are defined on your model structs and use the `CallerMethodName()` convention to automatically determine the relationship key.
+Going ActiveRecord provides a set of relationship types for creating associations between your models. The relationship methods are defined on your model structs.
+
+What a relation loads is kept on the model under the **name of its method**. Going finds the name itself, so `With("Company")` loads what `user.Company().Item()` returns. A relation that isn't loaded is empty: `Items()` gives an empty list and `Item()` an empty model, so check `IsEmpty()`.
 
 
 ## BelongsTo
@@ -59,6 +62,17 @@ fmt.Println(user.Company().Item()) // returns Company struct
 ### Convention
 
 Going calls `GetName()` on the related model and appends `_id` to find the foreign key column. For `Company()`, it looks for `Company_id` in the User struct.
+
+### Change what it belongs to
+
+`Attach` sets the foreign key on the model, and `Update()` or `Save()` writes it (from v0.1.29):
+
+```go
+if err := user.Company().Attach(company); err != nil {
+    return err // the company has no id, for example
+}
+err := user.Update()
+```
 
 
 ## HasOne
@@ -159,7 +173,7 @@ for _, user := range company.Users().Items() {
 
 ### Pivot table convention
 
-The pivot table is named alphabetically by combining both model names: `company_user`, with columns `company_id` and `user_id`. You can customize the name with `PivotTableName()`. The pivot table needs no `id` column of its own. Only the two keys and the `Pivots` columns are read.
+The pivot table is named alphabetically by combining both model names: `company_user`, with columns `company_id` and `user_id`. Choose another table with `.PivotTable("memberships")` on the relation. The pivot table needs no `id` column of its own. Only the two keys and the `Pivots` columns are read.
 
 ### Pivot columns
 
@@ -181,11 +195,17 @@ for _, user := range company.Users().Items() {
 }
 ```
 
+When several companies have the same user, each company has its own copy of the user with its own `Pivots`. Before v0.1.29 they shared one, and all showed the values of the last company.
+
 ### Pivot operations
 
 ```go
-// Attach a new record to the pivot
+// Attach one or more records to the pivot
 relation.Attach(userId)
+relation.Attach(3, 7)
+
+// The same, with values for the pivot's own columns (from v0.1.29)
+relation.Attach(map[any]PivotData{3: {"active": true}, 7: {"active": false}})
 
 // Detach records from the pivot (one or several ids; none = all of the parent's rows)
 relation.Detach(userId)
@@ -201,7 +221,12 @@ relation.WherePivot("active", true)
 
 // Order by pivot columns
 relation.OrderByPivot("created_at")
+relation.OrderByPivotDesc("created_at")
 ```
+
+- `PivotData` is in `github.com/nicklasjeppesen/going_internal/super/db/relationship`.
+- **`Attach` returns an error** about every row that wasn't attached. The others are attached, so use a [transaction](db.md#transactions) when it should be all or nothing.
+- **`OrderByPivot`** decides over the relation's `OrderBy`. Before v0.1.29 it did nothing.
 
 
 ## BelongsToMorph
@@ -321,6 +346,9 @@ for _, entry := range entries {
 }
 ```
 
+- **`Item()` is nil** when the type column is empty, or names a model that isn't in the list.
+- **`Attach` sets both columns**, and `Update()` or `Save()` writes them (from v0.1.29): `entry.Entryable().Attach(company)`.
+
 ### DB Schema (SQLite)
 
 ```sql
@@ -416,6 +444,25 @@ Modifiers are applied when the relationship is loaded via eager loading (`With()
 Modifiers are also respected when the relationship is counted (`WithCount()`).
 
 Related rows that are [soft deleted](db.md#soft-delete) are left out, both when they are loaded and when they are counted.
+
+
+## Relations built on other relations
+
+A relation can be built on another one of the same model, so the keys are only written once (from v0.1.29):
+
+```go
+func (c *Company) Users() HasMany[*User] {
+    return c.HasMany(new(User).DB(c.GetCtx()))
+}
+
+func (c *Company) ActiveUsers() HasMany[*User] {
+    return c.Users().Where("active", true)
+}
+```
+
+`With("Users", "ActiveUsers")` loads both, and each keeps its own rows. Before v0.1.29 both were kept under the name `Users`, and `ActiveUsers()` could show every user.
+
+A method that takes an argument, such as `UsersNamed(name string)`, isn't a relation of its own. `With` can't load it, and it shows the rows of the relation it is built on. Write a query for that instead: `User{}.DB(ctx).Where("company_id", company.Id).Where("name", name).Get()`.
 
 
 ## Counting related records

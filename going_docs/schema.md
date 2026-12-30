@@ -87,7 +87,7 @@ A column is `NOT NULL` unless you say otherwise. Chain modifiers on it:
 
 Check these before you use the SQL:
 
-- **`Timestamps()` doesn't fit the models.** The columns have no default (and are `TEXT` in SQLite), and `Save()` then panics after it has stored the row. Change both lines in the SQL:
+- **`Timestamps()` doesn't fit the models.** The columns have no default (and are `TEXT` in SQLite), so a new row has no `created_at` and `updated_at`, and the model's times are empty. Before v0.1.29 `Save()` even panicked after it had stored the row. Change both lines in the SQL:
 
   ```sql
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,

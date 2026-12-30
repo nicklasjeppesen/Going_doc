@@ -167,7 +167,7 @@ A field that isn't a pointer reads `NULL` as its zero value (`""`, `0`, `false`)
 
 ### Times
 
-On PostgreSQL every time is stored and read in UTC, no matter which time zone the app or the server runs in. Going converts the times you save and search for, and its connections use UTC, so `DEFAULT CURRENT_TIMESTAMP` agrees with them. Convert a time when you show it:
+Every time is stored and read in UTC, no matter which time zone the app or the server runs in. Going converts the times you save and search for, so they agree with `DEFAULT CURRENT_TIMESTAMP`. This goes for PostgreSQL from v0.1.21, and for SQLite from v0.1.29. Convert a time when you show it:
 
 ```go
 copenhagen, err := time.LoadLocation("Europe/Copenhagen")
@@ -185,12 +185,20 @@ fmt.Println(task.Due.In(copenhagen).Format("02.01.2006 15:04"))
   ```
 
 - **Raw SQL** through `db.Conn(ctx)` isn't converted: pass `moment.UTC()`.
-- **Another time zone** for the connection can be chosen with `timezone=…` in your own connection string. Then `DEFAULT CURRENT_TIMESTAMP` in a `TIMESTAMP` column no longer agrees with the times Going writes.
-- **Before v0.1.21** times in `TIMESTAMP` columns were stored in local time, and those rows aren't changed for you. `TIMESTAMPTZ` columns were always right.
+- **Another time zone** for a PostgreSQL connection can be chosen with `timezone=…` in your own connection string. Then `DEFAULT CURRENT_TIMESTAMP` in a `TIMESTAMP` column no longer agrees with the times Going writes.
+- **PostgreSQL before v0.1.21** stored times in `TIMESTAMP` columns in local time, and those rows aren't changed for you. `TIMESTAMPTZ` columns were always right.
+- **SQLite before v0.1.29** stored them in local time with the offset in the text, such as `2026-06-18 21:28:32+02:00`. They are still read right, but SQLite compares and sorts them as text, so old and new rows end up in the wrong order. Convert them once, with a backup taken, for each time column and offset:
+
+  ```sql
+  UPDATE posts SET updated_at = strftime('%Y-%m-%d %H:%M:%f+00:00', updated_at)
+  WHERE updated_at LIKE '%+02:00';
+  ```
 
 ### Values that can't be read
 
 If a cast can't read a value, such as invalid JSON, the rest of the row is loaded and [`Err`](#errors) names the column. `Update` returns an error until you set that field, so the stored value isn't overwritten by accident.
+
+The same happens when a plain field doesn't fit its column, such as an `int64` for a column with text (from v0.1.29; before, it panicked). The field is empty, and the reason is in the log and in `Err`.
 
 ### Your own cast
 
@@ -463,7 +471,7 @@ user := User{}.DB(context.Background()).Where("id", 3).First()
 user.Delete()
 ```
 
-On a query that isn't a fetched model, `Delete()` deletes **every** row the conditions match, and the whole table when there are none:
+On a query that isn't a fetched model, `Delete()` deletes **every** row the conditions match:
 
 ```go
 User{}.DB(ctx).Where("age", "<", 18).Delete()
@@ -474,6 +482,21 @@ User{}.DB(ctx).Where("age", "<", 18).Delete()
 ```go
 LogLine{}.DB(ctx).OrderBy("id").Limit(100).Delete()
 ```
+
+**Without an id and conditions, `Delete()` is an error**, and nothing is deleted (from v0.1.29). Before, it emptied the table, and that was easy to do by accident:
+
+```go
+user := User{}.DB(ctx).Where("id", 1).First() // forgot With("Company")
+err := user.Company().Item().Delete()         // Item is an empty model: an error
+```
+
+To empty a table, give a condition that every row matches:
+
+```go
+LogLine{}.DB(ctx).Where("id", ">", 0).Delete()
+```
+
+The same goes for `ForceDelete()`.
 
 
 ## Soft delete
@@ -575,7 +598,7 @@ if _, err := article.Save(); errors.Is(err, ErrNoTitle) {
 }
 ```
 
-`ctx` is the one the model was made with. Use it for queries in the callback, so they run in the same `db.Transaction` (see [Transactions](#transactions)). It doesn't carry a transaction set with `WithTx` or `SetDbConn`, or the one from the deprecated `Transaction` on a model:
+`ctx` is the one the model was made with. Use it for queries in the callback, so they run in the same `db.Transaction` (see [Transactions](#transactions)). From v0.1.29 it also carries a transaction set with `WithTx`, or the one from the deprecated `Transaction` on a model:
 
 ```go
 func (company *Company) BeforeDelete(ctx context.Context) error {
@@ -798,14 +821,24 @@ Helpers:
 
 `WithTx(tx)` and `SetDbConn(conn)` stay as low-level tools: they set a connection on one model, and it wins over the transaction in `ctx`.
 
+From v0.1.29 the rows that `WithTx(tx).Get()` finds, and their relations, are in the transaction too. So they can't be written after it has ended: fetch them again. `db.AfterCommit` only waits for a transaction made with `db.Transaction`.
+
 
 ## Select (raw queries)
 
 For custom SQL queries, use `Select()` which returns `[]map[string]any`:
 
 ```go
-results := User{}.DB(ctx).Select("SELECT * FROM users WHERE age > ?", 25)
+results, err := User{}.DB(ctx).Select("SELECT name, age FROM users WHERE age > ?", 25)
+if err != nil {
+    return err
+}
+for _, row := range results {
+    fmt.Println(row["name"], row["age"])
+}
 ```
+
+Always send values as parameters, never as part of the SQL (from v0.1.29; before, `Select` only took the SQL). Write `?` on both databases: on PostgreSQL Going turns them into `$1, $2, …`.
 
 
 ## Pagination
@@ -844,7 +877,7 @@ Example response:
 }
 ```
 
-The result is a `Page` with `Items`, `Page`, `PerPage` and `HasNext`. `NextPage()` and `PrevPage()` give the page numbers, or 0 when there is none, and `r.PageURL(number)` turns one into a link that keeps the other query parameters.
+The result is a `Page` with `Items`, `Page`, `PerPage` and `HasNext`. A page number or a size under 1 counts as 1. `NextPage()` and `PrevPage()` give the page numbers, or 0 when there is none, and `r.PageURL(number)` turns one into a link that keeps the other query parameters.
 
 
 ## Add routes
