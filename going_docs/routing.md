@@ -168,8 +168,8 @@ Create a new route file and define a function returning `*customrouter.MyRouter`
 ```go
 func mapSampleRoute() *customrouter.MyRouter {
     return webrouter.Samplerouter().
-        AddmiddlewareGroup(middleware.WebMiddlewareGroup()).
-        Addmiddleware(middleware.JWTMiddleware).
+        Middleware(middleware.WebMiddlewareGroup()...).
+        Middleware(middleware.JWTMiddleware).
         Addprefix("/sample")
 }
 ```

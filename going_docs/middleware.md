@@ -184,14 +184,16 @@ func (route *RouteServiceProvider) Map(r *http.ServeMux) {
 // Define the "web" route
 func mapwebRoute() *customrouter.MyRouter {
     return webrouter.Webrouter().
-        AddmiddlewareGroup(middleware.WebMiddlewareGroup())
+        Middleware(middleware.WebMiddlewareGroup()...)
 }
 
 // Define the sample route
 func mapSampleRoute() *customrouter.MyRouter {
     return webrouter.Samplerouter().
-        AddmiddlewareGroup(middleware.WebMiddlewareGroup()).
-        Addmiddleware(middleware.JWTMiddleware).
+        Middleware(middleware.WebMiddlewareGroup()...).
+        Middleware(middleware.JWTMiddleware).
         Addprefix("/sample")
 }
 ```
+
+`Middleware()` takes one or more, and the `...` after a group gives it all of them. `AddmiddlewareGroup()` and `Addmiddleware()` are older names for the same. They still work, but are deprecated from v0.1.32.
