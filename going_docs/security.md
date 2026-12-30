@@ -82,9 +82,12 @@ The session id is also saved in `users.sessiontoken`. `JWTMiddleware` compares t
 
 | The request has | `JWTMiddleware` |
 |-----------------|-----------------|
-| No login cookie | Redirects to the page the user came from, or `/` |
+| No login cookie, from a browser showing a page | Redirects to the route named `login` |
+| No login cookie, from anything else, or no route is named `login` | Answers 401 |
 | An invalid, expired or logged out token | Answers 401 |
 | A valid token | Continues, and `r.Auth().ID()` gives the user's id |
+
+**Before v0.1.30** a user without a login cookie was sent back to the page they came from. When that page needed a login too, the browser went round in a loop. Name your login page when you upgrade: `.Name("login")`.
 
 `r.Auth().Logout()` clears `users.sessiontoken`, so every token the user has stops working, on all devices. See [Logout](authentication.md#logout).
 
@@ -176,7 +179,7 @@ On `GET`, `HEAD`, `OPTIONS` and `QUERY` it makes a token. On every other method 
 
 Two things to know:
 
-- **The cookie has no `Path`**, so the browser only sends it to addresses in the same "folder". A form on `/admin/users/new` that posts to `/logout` gets 401. The starter template has a small middleware, `CsrfCookieMiddleware`, that sets the cookie on `Path=/`.
+- **The cookie lasts one hour** from the first page, and it isn't extended. A form that is sent later gets 401. The starter template has a small middleware, `CsrfCookieMiddleware`, that extends it to 12 hours every time a page is opened. Before v0.1.30 it was also needed because the cookie had no `Path`, so a form on `/admin/users/new` couldn't post to `/logout`.
 - **An action must not change anything on `GET`**, since `GET` isn't checked.
 
 
@@ -227,6 +230,18 @@ A request body can be at most 10 MB. Change it for the whole app with `APP_MAX_B
 ```go
 webrouter.Post("/attachments", new(AttachmentController), "Create").MaxBody(25 << 20) // 25 MB
 ```
+
+### Time limits
+
+A slow client can't hold a connection open forever:
+
+| What | Limit |
+|------|-------|
+| Sending the request | 60 seconds, or 15 minutes on a route with `MaxBody` |
+| The first part of the answer | 120 seconds from the start of the request, or 2 minutes more than the upload may take on a route with `MaxBody` |
+| Each next part of the answer | 120 seconds |
+
+So a large download may take as long as it needs, while the client keeps taking it (from v0.1.30). Before, everything was cut off after two minutes, also the answer to a slow upload.
 
 
 ## Secrets in the database and in JSON

@@ -74,6 +74,8 @@ Reads the session cookie, verifies the JWT, and injects the user ID into the req
 webrouter.Get("/protected", controller.Protected).AddMiddleware(middleware.JWTMiddleware)
 ```
 
+Without a login, a browser is sent to the route named `login`. Give your login page that name. Other callers, such as `fetch`, get 401. See [Security](security.md#login-tokens).
+
 ### CsrfMiddleware
 For GET requests, generates a CSRF token and sets it as a cookie + context. For POST/PUT/DELETE, validates the token from the cookie against the form body or JSON payload:
 
@@ -82,7 +84,7 @@ webrouter.Post("/submit", controller.Submit).AddMiddleware(middleware.CsrfMiddle
 ```
 
 ### Cors
-Sets CORS headers if the `Origin` header matches an allowed origin. Handles OPTIONS preflight requests. `Cors` takes the next handler and the origins, so wrap it in a middleware of your own:
+Lets pages from other sites call your app: it sets the CORS headers when the `Origin` header is one of the allowed origins. `Cors` takes the next handler and the origins, so wrap it in a middleware of your own:
 
 ```go
 func AllowFrontend(next request.Handler) request.Handler {
@@ -91,8 +93,15 @@ func AllowFrontend(next request.Handler) request.Handler {
 ```
 
 ```go
-webrouter.Get("/api/data", controller.Data).AddMiddleware(middleware.AllowFrontend)
+api := webrouter.Group("/api").Middleware(middleware.AllowFrontend, middleware.JWTMiddleware)
+api.Put("/data/{id}", dataController.Update)
 ```
+
+Before some requests, such as a `PUT` or a `POST` with JSON, the browser asks for permission with an `OPTIONS` request (a preflight). It goes through the middleware of the route the real request is for, and `Cors` answers it. Your method doesn't run, and you don't have to add an `Options` route.
+
+- **Put `Cors` before the login check.** The browser sends no cookies with the question, so `JWTMiddleware` would answer 401.
+- **Write each origin in full**, such as `https://app.example.com`. `*` is not a wildcard.
+- **Before v0.1.30** the question got 405 and never reached `Cors`, so only simple requests worked from other sites.
 
 ### RateLimit
 Allows a number of requests per time window; more get 429 Too Many Requests. See [Security](security.md#rate-limiting):
@@ -153,6 +162,8 @@ api := SampleRouter.Group("/api").Middleware(middleware.JWTMiddleware)
 api.Get("/one", sampleController.One).AddMiddleware(middleware.LoggingMiddleware)
 api.Get("/two", sampleController.Two)
 ```
+
+The middleware of a group is for all its routes, also those added before `Middleware()` is called (from v0.1.30). A route that must be open goes outside the group. See [Route groups](routing.md#route-groups).
 
 
 ## Register middleware

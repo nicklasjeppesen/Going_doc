@@ -1,6 +1,7 @@
 # Response
 
 - [Introduction](#introduction)
+  - [What an action can return](#what-an-action-can-return)
 - [JSON](#json)
   - [What ends up in the JSON](#what-ends-up-in-the-json)
 - [Text](#text)
@@ -41,8 +42,32 @@ func (c *UserController) Show(r Request, id int64) Result {
 ```
 
 - **Remember `return`.** `Response.PrintJson(user)` on its own line only builds a function that nobody calls. The user gets an empty page with status 200.
-- **Declare the return type as `Result`** (`func(http.ResponseWriter, *http.Request)`), also when you return a `RedirectRoute`. Going ignores any other return type.
 - **The shared `Response` is safe.** `With` and `WithErrors` return a new `Response` for that one reply, so requests never see each other's data.
+
+### What an action can return
+
+Use `Result` for almost everything. These work too (from v0.1.30):
+
+| Return type | The reply |
+|-------------|-----------|
+| `Result`, `http.HandlerFunc`, or what `RedirectRoute` returns | The function writes it |
+| `http.Handler` | Its `ServeHTTP` writes it |
+| `error` | 500 `Internal Server Error`. The error is [logged](logging.md), and the user doesn't see its text |
+| `(Result, error)` | The error if there is one, or else the `Result` |
+| Nothing | The action writes it itself, with `r.W` |
+
+```go
+func (c *ReportController) Show(r Request, id int64) (Result, error) {
+    report, err := reports.Make(r.R.Context(), id)
+    if err != nil {
+        return nil, err // logged, and the user gets a 500
+    }
+    return Response.PrintJson(report), nil
+}
+```
+
+- **`nil` means that the action has written the reply itself.** Without that, the user gets an empty page with status 200.
+- **Any other type stops the app when it starts**, for example a `string`. See [Routes](routing.md#checked-when-the-app-starts). Before v0.1.30 the user got an empty page, and the error in `(Result, error)` was ignored.
 
 
 ## JSON
@@ -161,7 +186,15 @@ In the view, the data is in `.haserrors`, `.errors`, `.hasflash` and `.flash`. S
 
 A redirect also saves the submitted form fields, so the form can be filled in again with `{{ old "email" . }}`. Fields whose name contains `password`, `passwd`, `secret`, `token` or `csrf` are never saved.
 
-All of this is kept in an encrypted cookie, and a browser accepts about 4 KB. With a long text in the form the cookie can get too big. The redirect still works then, but the errors and the old input are lost, and the log says `Error while saving session`.
+All of this is kept in an encrypted cookie, with room for about 2 KB of text. With a long text in the form there isn't room for everything. The errors and the flash data are kept, and the longest fields are left out of the old input (from v0.1.30). Before, everything was lost.
+
+`.hasold` in the view is true when **all** the old input is there. Use it on a page that edits something, so the saved values are shown when some of the old input is missing. Otherwise the field is empty, and the user saves it like that:
+
+```go
+{{ $body := .Post.Body }}
+{{ if .hasold }}{{ $body = old "body" . }}{{ end }}
+<textarea name="body">{{ $body }}</textarea>
+```
 
 
 ## Error responses
@@ -205,3 +238,5 @@ func (c *ReportController) Show(r Request) Result {
     }
 }
 ```
+
+A large file or a stream may take as long as it needs, while the client keeps taking it. See [Time limits](security.md#time-limits).

@@ -9,6 +9,7 @@
 - [Route parameters](#route-parameters)
 - [Middleware on routes](#middleware-on-routes)
 - [Route groups](#route-groups)
+- [Checked when the app starts](#checked-when-the-app-starts)
 - [DI Container](#di-container)
 - [Controller lifecycle](#controller-lifecycle)
 
@@ -124,6 +125,20 @@ func (c *VideoCallController) Show(request Request, roomId string) Result {
 
 **Important**: Path parameters are passed in the order they have in the URL, not by name. For `/rooms/{roomId}/users/{userId}` the method must take the room first and then the user.
 
+A method takes all the parameters of its path, or none of them. With none, it reads them by name:
+
+```go
+// /rooms/{roomId}/users/{userId}
+func (c *RoomUserController) Show(request Request) Result {
+    roomID, userID := request.ParamInt64("roomId"), request.ParamInt64("userId")
+    return Response.PrintJson(map[string]int64{"room": roomID, "user": userID})
+}
+```
+
+The app doesn't start with a method that takes only some of them, see [Checked when the app starts](#checked-when-the-app-starts).
+
+A parameter that ends with `...` is the rest of the path, slashes included: `/files/{path...}` gives `reports/2026/may.pdf` for `/files/reports/2026/may.pdf`. Before v0.1.30 the method got an empty text.
+
 
 ## Middleware on routes
 
@@ -180,6 +195,38 @@ func SampleRouter() *customrouter.MyRouter {
     api.Get("/users/{id}", userController.Show)
 
     return r
+}
+```
+
+- **The middleware of a group is for all its routes**, no matter whether they are added before or after `Middleware()`. A route that must be open goes outside the group. `Addprefix` works on the routes already there too.
+- **Groups can be nested.** The inner group gets the prefix and the middleware of the outer one: `r.Group("/api").Group("/v1")` is `/api/v1`.
+- **A prefix without a slash in front gets one.** `Group("api")` is the same as `Group("/api")`.
+
+**Before v0.1.30** a group's middleware skipped the routes added above it, `Addprefix` did nothing for them, and `Group("/api").Group("v1")` was `/apiv1`. Look through your groups when you upgrade: a route can be behind a login now that wasn't before.
+
+
+## Checked when the app starts
+
+The app doesn't start with a route that can't work (from v0.1.30). The message lists every mistake, and where the route was registered:
+
+```
+customrouter: 1 mistake(s) in the routes:
+  DELETE /posts/{post}/comments/{id}: *controller.CommentController.Destroy takes 1 value(s) from the path, which has 2: [post id]. They are given in that order, so it would get {post} first. Take them all, or none and read them with r.Param("id")
+    registered at /app/routes/web.go:24
+```
+
+These are mistakes:
+
+- **The method takes another number of parameters than the path has.** Before, `Destroy` above got the id of the post, and deleted the wrong comment.
+- **It has a parameter the router can't fill in.** See the list in [Request](request.md#supported-parameter-types).
+- **It returns something that can't be sent.** See [Response](response.md#what-an-action-can-return).
+- **A hook has `Only` or `Except` with a method the controller doesn't have**, so it would never run, or run where it shouldn't.
+
+A test that calls `RegisterRoutes` finds them before you deploy:
+
+```go
+func TestRoutes(t *testing.T) {
+    routes.Webrouter().RegisterRoutes(http.NewServeMux())
 }
 ```
 
@@ -266,11 +313,13 @@ func (c *AdminController) requireLogin(r request.Requestbase) bool {
 }
 ```
 
-Add the hooks in `Loader()`, and register the route with a pointer to the controller and the method name; a route to `adminController.Index` runs no hooks:
+Add the hooks in `Loader()`, and register the route with the controller and the method name; a route to `adminController.Index` runs no hooks:
 
 ```go
 webrouter.Get("/admin", new(AdminController), "Index")
 ```
+
+**Before v0.1.30** a controller without `new` or `&`, such as `AdminController{}`, ran no hooks either. A login check in a hook was skipped.
 
 ### After actions
 
@@ -297,3 +346,5 @@ c.AddAfterAction(func(r request.Requestbase) {
     log.Println("Action completed")
 }).Except("Login")
 ```
+
+The controller must have the methods you name. A misspelt name stops the app when it starts, see [Checked when the app starts](#checked-when-the-app-starts). That also goes for hooks that several controllers share.

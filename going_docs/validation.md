@@ -3,6 +3,7 @@
 - [Introduction](#introduction)
 - [Basic validation](#basic-validation)
 - [Validation in controller](#validation-in-controller)
+- [Values that don't fit the field](#values-that-dont-fit-the-field)
 - [Error messages](#error-messages)
 - [Registering custom validation rules](#registering-custom-validation-rules)
 - [Custom per-struct validation](#custom-per-struct-validation)
@@ -57,6 +58,26 @@ func (c *TestController) Store(r request.RequestBodybase[*InputStore]) Result {
 - `Errors` - Map of field names to lists of error messages
 
 
+## Values that don't fit the field
+
+A form can hold a value that the Go field can't, such as `abc` for an `int64`. Going then answers for you, and the method doesn't run (from v0.1.30):
+
+- **A browser** goes back to the form, with the error at the field and the old input, as with `Response.WithErrors(…).Back()`. The other errors in the form are shown too.
+- **Other callers** get 422 with the errors as JSON: `{"errors": {"age": ["Must be a number"]}}`. That goes for a request without `text/html` in `Accept`, or with an `X-Requested-With` header.
+
+The message is the one for the rule the value breaks. Add all three to `rules.json`:
+
+| The field is | Rule |
+|--------------|------|
+| A number | `numeric` |
+| A `bool` | `boolean` |
+| A `time.Time` | `datetime` |
+
+You can write one for a single field as well, with a key such as `"Id.numeric"`, see [Field-specific messages](#field-specific-messages).
+
+This is for forms. JSON with a wrong type, such as `{"age": "abc"}`, still gets 400. Before v0.1.30 a form got 400 too, with a technical text on an empty page.
+
+
 ## Error messages
 
 Going uses a `rules.json` file (at `internal/resources/rules/rules.json`) to define custom error messages. This allows you to provide human-readable error messages instead of the default validator messages.
@@ -70,10 +91,15 @@ Set default messages for each validation tag:
     "default_messages": {
         "required": "The {field} field is required",
         "email": "Please enter a valid email address",
-        "min": "The {field} must be at least {param} characters"
+        "min": "The {field} must be at least {param} characters",
+        "numeric": "Must be a number",
+        "boolean": "Must be yes or no",
+        "datetime": "Not a valid date or time"
     }
 }
 ```
+
+A rule without a message gives the text `Ugyldig værdi for regel 'min'`, with the name of the rule. An app without a `rules.json` gets it for every rule. Before v0.1.30 such an app panicked at the first error.
 
 ### Field-specific messages
 
