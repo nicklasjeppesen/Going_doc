@@ -11,6 +11,7 @@
 - [Rate limiting](#rate-limiting)
 - [Security headers](#security-headers)
 - [Request size](#request-size)
+- [Static files](#static-files)
 - [Secrets in the database and in JSON](#secrets-in-the-database-and-in-json)
 
 
@@ -231,6 +232,8 @@ A request body can be at most 10 MB. Change it for the whole app with `APP_MAX_B
 webrouter.Post("/attachments", new(AttachmentController), "Create").MaxBody(25 << 20) // 25 MB
 ```
 
+A larger one gets 413 `Request body too large`, and the action doesn't run. Before v0.1.31 it got 400, and a form without files could never be over 10 MB, no matter what `MaxBody` said.
+
 ### Time limits
 
 A slow client can't hold a connection open forever:
@@ -242,6 +245,11 @@ A slow client can't hold a connection open forever:
 | Each next part of the answer | 120 seconds |
 
 So a large download may take as long as it needs, while the client keeps taking it (from v0.1.30). Before, everything was cut off after two minutes, also the answer to a slow upload.
+
+
+## Static files
+
+Everything in `internal/resources/assets` can be fetched at `/assets/` by anyone who knows its name, so never put secrets there. A folder is 404, unless it has an `index.html`. Before v0.1.31 it showed a list of its files.
 
 
 ## Secrets in the database and in JSON

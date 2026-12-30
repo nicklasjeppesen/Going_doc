@@ -146,7 +146,7 @@ return Response.RedirectRoute("users.show", 7).Query("tab", "posts").Fragment("l
 // /users/7?tab=posts#latest
 ```
 
-An unknown name, or a missing or extra value, panics when the redirect runs, and the user gets a 500 instead of a broken link. `RedirectTo(link)` does the same for a `route.Link` you already have.
+An unknown name, or a missing or extra value, panics when the redirect runs, and the user gets a 500 instead of a broken link. So does a value that would lead to another address, such as `..` (from v0.1.31), so check a value from the user first. `RedirectTo(link)` does the same as `RedirectRoute` for a `route.Link` you already have.
 
 ### Back
 

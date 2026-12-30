@@ -68,7 +68,7 @@ The order of the `Register` calls doesn't matter: nothing is built until a type 
 Wiring mistakes panic the first time the binding is resolved, normally at startup when the router resolves the Loaders:
 
 - **A parameter type that isn't registered.** The message names the factory's return type, the missing type and the chain that led there, for example `the factory for todo.Repository needs *service.Store (param 0), which is not registered (chain: *todo.Commands → todo.Repository → *service.Store)`.
-- **A cycle.** When A needs B and B needs A, the message lists the chain: `dependency cycle: A → B → A`.
+- **A cycle.** When A needs B and B needs A, the message lists the chain: `dependency cycle: A → B → A`. That goes for parameters, and for factories that call `Resolve` themselves. Before v0.1.31 the app hung in the last case, without a message.
 
 The container is safe for concurrent use. Each factory runs once even when many goroutines resolve the same type at the same time, and a factory that needs another binding doesn't deadlock.
 

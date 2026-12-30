@@ -53,15 +53,17 @@ func Webrouter() *customrouter.MyRouter {
     webrouter := customrouter.NewMyRouter()
     var homeController = HomeController{}
 
-    webrouter.Get("/", homeController.Home).Name("home.front")
+    webrouter.Get("/{$}", homeController.Home).Name("home.front")
     return webrouter
 }
 ```
 
+`/{$}` is the front page, and nothing else. A path that ends with a slash matches everything under it, so `/` alone would show the front page for every address without a route of its own, also a misspelt one. Use it for your own "not found" page.
+
 When a `methodName` is provided as the last argument, the router uses reflection-based controller dispatch with DI and lifecycle hooks:
 
 ```go
-webrouter.Get("/", homeController, "Home").Name("home.front")
+webrouter.Get("/{$}", homeController, "Home").Name("home.front")
 ```
 
 
@@ -91,7 +93,7 @@ The framework automatically resolves controller dependencies via the DI containe
 You can add a name to a route for URL generation later:
 
 ```go
-webrouter.Get("/", homeController.Home).Name("home.front")
+webrouter.Get("/{$}", homeController.Home).Name("home.front")
 ```
 
 Using named routes in the ORM:
