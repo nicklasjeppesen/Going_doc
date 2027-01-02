@@ -85,6 +85,8 @@ DB_PASS=password
 DB_DATABASE=myapp
 ```
 
+See [Connection](db.md#connection) for TLS and the other settings for PostgreSQL.
+
 
 ## Roll back
 

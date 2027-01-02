@@ -2,6 +2,7 @@
 
 - [Introduction](#introduction)
 - [Setup](#setup)
+- [Connection](#connection)
 - [Column types and casts](#column-types-and-casts)
 - [Encryption](#encryption)
 - [Querying](#querying)
@@ -37,7 +38,9 @@ The `DB(ctx)` function is required - it initializes the ORM with table name, col
 ```go
 import (
     "context"
+
     . "github.com/nicklasjeppesen/going_internal/super/db"
+    . "github.com/nicklasjeppesen/going_internal/super/db/types" // Columns
 )
 
 type User struct {
@@ -79,6 +82,67 @@ func (user *User) columns() Columns {
 - `json:"-"` hides the field from JSON output.
 - `hidden:"true"` hides the field when the model is serialized to JSON via `ToJson()`.
 - `validate:"..."` tags are used by the validation system.
+
+
+## Connection
+
+The database is chosen in `.env`. SQLite only needs the path to its file:
+
+```env
+DB_CONNECTION=sqlite
+DB_PATH=./database.db
+```
+
+PostgreSQL has more settings. The last three are from v0.1.34, and may be left out like `DB_PORT`:
+
+```env
+DB_CONNECTION=Postgres
+DB_HOST=db.example.com
+DB_PORT=5432
+DB_USER=user
+DB_PASS=password
+DB_DATABASE=myapp
+DB_SSLMODE=verify-full
+DB_SSLROOTCERT=/etc/ssl/provider-ca.pem
+DB_ANSWER_TIMEOUT_MS=30000
+```
+
+### TLS to PostgreSQL
+
+`DB_SSLMODE` decides whether the connection is encrypted:
+
+| Value | Encrypted | Checks who answers |
+|-------|-----------|--------------------|
+| `disable`, or empty | no | no |
+| `require` | yes | no |
+| `verify-full` | yes | yes, both the certificate and the host name |
+
+**Without `DB_SSLMODE` there is no TLS**, and the password and all data can be read on the way. That is only for a database on the same machine or a private network. Use `verify-full` over any other.
+
+Set `DB_SSLROOTCERT` to your provider's certificate file when the certificate isn't signed by a public authority. Leave it out otherwise.
+
+### Time limit
+
+A query, `BEGIN` or `COMMIT` that PostgreSQL doesn't answer within 30 seconds fails, so a request doesn't wait forever for a database that hangs. Change the limit with `DB_ANSWER_TIMEOUT_MS`, in milliseconds. `0` is no limit.
+
+Give a query that takes longer, such as a report, a limit of its own. Then that one counts instead:
+
+```go
+ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+defer cancel()
+orders := Order{}.DB(ctx).Where("year", 2026).Get()
+```
+
+Migrations have no limit.
+
+### Number of connections
+
+From v0.1.34 an app has at most 20 connections to PostgreSQL, and further queries wait for their turn. PostgreSQL takes 100 in all unless it is set up for more, so there is room for four instances of the app. Change it in `main.go` when you have more of them, or a bigger database:
+
+```go
+db.Pool().SetMaxOpenConns(10)
+db.Pool().SetMaxIdleConns(10)
+```
 
 
 ## Column types and casts
@@ -332,7 +396,7 @@ if err := patient.Err(); err != nil {
 }
 ```
 
-- **Only exact matches** are found. Upper and lower case count as different, so trim and lowercase an email the same way before saving and searching.
+- **Only exact matches** are found. Upper and lower case count as different, so trim and lowercase an email the same way before saving and searching. To find a word in a text, see [Searching in a text](#searching-in-a-text).
 - **The index shows which rows have the same value** to anyone who can read the database. Don't use it for a field with few possible values, such as a yes or no.
 - **An empty text has no index**, so the index column must allow `NULL`, and `WhereEncrypted` with `""` is an error.
 - **`UNIQUE` on the index column** keeps values unique. While a key is being replaced, it doesn't catch a duplicate between a row with the old key and one with the new.
@@ -340,6 +404,100 @@ if err := patient.Err(); err != nil {
 - `WhereNull` and `WhereNotNull` work on the encrypted column.
 
 `Where`, `WhereIn`, `Or`, `OrderBy`, `OrderByDesc` and `CountBy` on an encrypted column or its index make the whole query fail, and so does a mistake in `WhereEncrypted`. `Count`, `Exists`, `CountBy` and `Delete` return the error, and `Get` and `First` give it through [`Err`](#errors).
+
+### Searching in a text
+
+`SearchIndex` and `SearchEncrypted` find a word, or a part of one, in an encrypted text such as a message or a note (from v0.1.35). Give the text a `SearchIndex` with a column of its own:
+
+```go
+type Message struct {
+    ActiveRecord[*Message] `json:"-" swaggerignore:"true" validate:"-"`
+    Chat_id int64  `json:"chat_id"`
+    Body    string `json:"-"`
+}
+
+func (message *Message) columns() Columns {
+    return Columns{
+        "chat_id":    &message.Chat_id,
+        "body":       Encrypted(&message.Body),
+        "body_block": SearchIndex(&message.Body, &message.Chat_id), // the text, and its group
+    }
+}
+```
+
+Going keeps a copy of the texts in the table `search_blocks`, with up to 500 rows together in each encrypted block. A search decrypts the blocks in memory and looks in them, which is much faster than decrypting every row: about 0.05 seconds for 50,000 messages. Nothing readable is stored.
+
+The table is made once for the whole app, and each `SearchIndex` needs a column and two indexes:
+
+```sql
+CREATE TABLE search_blocks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, -- in PostgreSQL: id BIGSERIAL PRIMARY KEY
+    source TEXT NOT NULL,
+    group_id BIGINT NOT NULL DEFAULT 0,
+    last_id BIGINT NOT NULL,
+    row_count INTEGER NOT NULL,
+    version BIGINT NOT NULL,
+    key_id TEXT NOT NULL,
+    body TEXT NOT NULL
+);
+CREATE INDEX search_blocks_group ON search_blocks (source, group_id, id);
+
+ALTER TABLE messages ADD COLUMN body_block BIGINT;
+CREATE INDEX messages_body_block ON messages (body_block) WHERE body_block IS NOT NULL;
+CREATE INDEX messages_body_loose ON messages (chat_id, id) WHERE body_block IS NULL;
+```
+
+Then search for the newest 50 messages in the chats the user is in:
+
+```go
+query := Message{}.DB(ctx)
+messages := query.SearchEncrypted("body", "bear book", 50, chatIDs...)
+if err := query.Err(); err != nil {
+    return err
+}
+```
+
+Every word must be in the text, but in any order, and it may be a part of a longer word. Upper and lower case are the same. With the text `The bears' book`:
+
+| Search | Found |
+|--------|-------|
+| `bear` | yes |
+| `book bear` | yes |
+| `bear house` | no, every word must be there |
+| `bearing` | no, it knows no grammar and no typos |
+
+In v0.1.35 the whole search had to be in the text in one piece, so `book bear` found nothing.
+
+- **The groups decide what is searched.** Give the ids of the chats the user may see, and look them up on the server. Without any, nothing is found. The group is an `int64` field with a column of its own, and a row where it is `NULL` is never found.
+- **Leave the group out** of both `SearchIndex` and `SearchEncrypted` only when everybody may see every row.
+- **The newest rows come first** (the highest id). `Where` and `With` work as usual, but `OrderBy`, `Limit` and `OffSet` are ignored.
+- **One column is searched at a time**, so all the words must be in that one.
+- **Words are split at spaces only**: `bear, book` looks for `bear,` with the comma.
+- **An empty search is an error**, so show the usual list then.
+- **Change and delete the rows through the model.** Going then takes the old text out of its block in the same transaction. After raw SQL it stays there, encrypted, until the job below has run.
+
+Add a [job](jobs.md) that puts new and changed rows in blocks:
+
+```go
+func PackSearchJob() jobs.Job {
+    return jobs.Job{
+        Title:          "PackSearch",
+        Interval:       5 * time.Minute,
+        TerminateAfter: 4 * time.Minute,
+        Runner: func(job jobs.Job) {
+            if _, err := (Message{}).DB(job.Ctx()).PackSearchIndexes(); err != nil {
+                slog.Error("the messages can't be packed for searching", "error", err)
+            }
+        },
+    }
+}
+```
+
+Rows that aren't in a block yet are decrypted one by one, so a new message is found right away. That also goes for the rows a table already has when you add a `SearchIndex`. The first run takes them all, which is some seconds for 50,000.
+
+- **The blocks are only a copy.** You can empty the table with `DELETE FROM search_blocks`, and the job makes them again.
+- **When you replace a key**, the job encrypts the blocks with the new one. The rows you still update yourself, see [Keys](#keys).
+- **Whoever can read the database** sees how many rows each group has and how long their texts are, but nothing of what they say.
 
 ### When a value can't be read
 
